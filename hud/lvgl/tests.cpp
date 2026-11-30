@@ -490,6 +490,30 @@ int main(int argc, char** argv) {
             check(!m.focus_row("no such row",now),"Focus on a missing row fails");
         }
         {
+            // DISPLAY > Brightness: the monitor's (read-only) unless the platform
+            // publishes a backlight control, then its levels, applied on OK.
+            Model m; Controller c(m); const uint64_t now=10000000;
+            auto brightness_row=[&]{ check(m.focus_row("brightness",now),"Brightness row present"); return m.rows(now)[m.selected]; };
+            auto row=brightness_row();
+            check(row.value=="MONITOR" && !row.editable && !row.action,"HDMI: Brightness is the monitor's, read-only");
+            auto& control=m.backend.controls["brightness"];
+            control.known=true; control.enabled=true; control.value=50; control.text="50%";
+            for(int p=10;p<=100;p+=10) control.choices.push_back({p,std::to_string(p)+"%"});
+            row=brightness_row();
+            check(row.editable && row.value=="50%" && row.options.size()==10 && row.options.front()=="10%","Backlight: Brightness editable, at its level");
+            std::string asked; int applied=-1;
+            c.apply_receiver=[&](const std::string& id,int value){asked=id;applied=value;return std::string("Brightness 60%");};
+            c.key(Key::Menu); m.focus_row("brightness",now); m.stage=MenuStage::Browse;
+            c.key(Key::Enter); c.key(Key::Down);
+            check(m.rows(now)[m.selected].value=="60%" && asked.empty(),"A step previews the next level, nothing written yet");
+            c.key(Key::Enter);
+            check(asked=="brightness" && applied==60 && m.feedback=="Brightness 60%","OK applies the level as a percent");
+            control.choices.resize(1);
+            check(!brightness_row().editable,"A single level is not a choice");
+            control.enabled=false;
+            check(brightness_row().disabled,"A backlight that failed is shown disabled");
+        }
+        {
             Model m; Controller c(m); auto& b=m.backend;
             uint64_t now=10000000;
             // MCS index 5 (MCS 3) at 20 MHz on 100 mW AUTO: 6 of 12 range blocks, amber.

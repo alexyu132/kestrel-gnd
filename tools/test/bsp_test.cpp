@@ -71,6 +71,7 @@ static void test_vrx_pro_tables() {
     CHECK(bsp::supply_mv(b.supply, bsp::adc_mv(b.supply.adc, 1023)) == 28468);  // full scale, 6S
 
     CHECK(std::string(b.radio.open8030_fw) == "/lib/firmware/open8030-vrxpro-usb.img");
+    CHECK(*b.backlight == 0);   // HDMI: the connector's brightness, not a backlight
 }
 
 static void test_pc_board_has_nothing() {
@@ -82,6 +83,7 @@ static void test_pc_board_has_nothing() {
     CHECK(!bind.available());
     CHECK(*b.supply.adc.path == 0);
     CHECK(*b.radio.open8030_fw == 0);
+    CHECK(*b.backlight == 0);
 }
 
 static void test_panel() {

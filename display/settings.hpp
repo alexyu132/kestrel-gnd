@@ -10,6 +10,9 @@ namespace display::setting {
 // Native Ascent HDMI profile; written only after the user confirms a trial.
 inline constexpr Setting<int> ascent_screen_height{"ascent_screen_height", 1080};
 inline constexpr Setting<int> ascent_screen_hz{"ascent_screen_hz", 60};
+// DISPLAY > Brightness on a box with a built-in panel's backlight
+// (platform/backlight.hpp), percent; 0 never set: the level fpvOS starts with.
+inline constexpr Setting<int> backlight_percent{"backlight_percent", 0};
 
 // DISPLAY > Screen Mode, the screen's own (by the ID in its EDID; "" for a
 // screen with none): "WxH@Hz", unset for Auto. A mode picked in the menu is

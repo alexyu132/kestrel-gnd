@@ -64,6 +64,10 @@ struct Board {
     SupplyAdc   supply;         // battery / input voltage
     const char *thermal_zone;   // the SoC's temperature, millidegrees
     Radio       radio;
+    // The built-in panel's Linux backlight, its class directory (brightness,
+    // max_brightness). Empty for a box on HDMI, whose brightness is the
+    // monitor's own (platform/backlight.hpp).
+    const char *backlight;
 };
 
 // Counts on `adc` to millivolts at the pin.

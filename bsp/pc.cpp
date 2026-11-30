@@ -11,6 +11,7 @@ static const Board kPc = {
     { { "", 0, 1 }, 1, 0, 1 },
     "/sys/class/thermal/thermal_zone0/temp",
     { "" },
+    "",
 };
 
 const Board &pc() { return kPc; }

@@ -1,4 +1,5 @@
 #include "platform/status_led.hpp"
+#include "platform/backlight.hpp"
 #include <atomic>
 // Shared native AR9311 composition root: existing radio, software HUD, platform media.
 #include "base/ltrace.hpp"
@@ -442,6 +443,18 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
         for(const auto candidate:display::ascent_modes) if(receiver.screen->supports_mode(candidate) &&
             std::filesystem::is_directory(assets_root/(candidate.height==720?"1280x720":"1920x1080")))
             screen_choices.push_back({candidate.id(),candidate.label()});
+        // DISPLAY > Brightness: the built-in panel's backlight where the board
+        // has one (bsp::Board::backlight). The level saved from the menu is put
+        // back; never saved, fpvOS's own start level stays.
+        platform::Backlight backlight(bsp::board().backlight);
+        std::vector<kestrel_ui::ReceiverChoice> brightness_choices;
+        if(backlight.available()) {
+            for(const auto& level:platform::backlight_levels(backlight.max()))
+                brightness_choices.push_back({level.percent,std::to_string(level.percent)+"%"});
+            const int saved=settings.get(display::setting::backlight_percent);
+            if(saved>0 && !backlight.set_percent(saved))
+                fprintf(stderr,"backlight: cannot restore %d%%\n",saved);
+        }
         // DVR > Format Card: what the firmware would erase, checked again when
         // the DVR tab opens; a first OK arms it, a second within 5 s starts it.
         dvr::format_card::Result format_info=dvr::format_card::check();
@@ -585,6 +598,13 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
                 recorder.set_strip_mode(on);
                 return std::string(on ? "Strip-tracks recording on - takes effect at the next recording"
                                       : "Whole-picture recording on - takes effect at the next recording");
+            }
+            if(id=="brightness") {
+                if(!backlight.available()) throw std::runtime_error("No panel backlight on this receiver");
+                if(!backlight.set_percent(value)) throw std::runtime_error("Cannot set the backlight");
+                const int percent=platform::backlight_percent(backlight.raw(),backlight.max());
+                settings.set(display::setting::backlight_percent,percent);
+                return "Brightness " + std::to_string(percent) + "%";
             }
             if(id=="format_card") {
                 if(formatting) throw std::runtime_error("Formatting; the receiver restarts when it is done");
@@ -888,6 +908,15 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
             dvr_mode_control.value=settings.get(dvr::setting::dvr_strip_tracks) ? 1 : 0;
             dvr_mode_control.text=dvr_mode_control.value ? "STRIP TRACKS" : "WHOLE PICTURE";
             dvr_mode_control.choices={{0,"WHOLE PICTURE"},{1,"STRIP TRACKS"}};
+            if(backlight.available()) {
+                // As last read or written; nothing here polls sysfs every frame.
+                const auto level=platform::backlight_nearest(backlight.raw(),backlight.max());
+                auto& brightness_control=model.backend.controls["brightness"];
+                brightness_control={}; brightness_control.known=true; brightness_control.enabled=true;
+                brightness_control.value=level.percent;
+                brightness_control.text=std::to_string(level.percent)+"%";
+                brightness_control.choices=brightness_choices;
+            }
 
             const auto exporting=exporter->state();
             model.backend.export_busy=exporting.busy;model.backend.export_percent=exporting.percent;

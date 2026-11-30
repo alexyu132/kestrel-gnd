@@ -16,6 +16,24 @@ the existing recording action, and a short Bind press requests pairing when
 a live radio is running.
 Generic evdev and the control socket remain available.
 
+## Brightness (VR04 HD)
+
+DISPLAY › Brightness sets the built-in panel's Linux backlight where there is
+one. The board names it (`bsp/p1_goggle.cpp`: `/sys/class/backlight/backlight`)
+and `platform/backlight.hpp` drives it: 10% to 100% in steps of 10, each
+written as the nearest level under the driver's `max_brightness` (on the VR04
+HD's PWM backlight, 10, so one step is one level). It never writes 0, since a
+dark panel cannot be put right from its own menu. OK applies the level and
+saves it as `backlight_percent` in the receiver's settings file; the next start
+sets it again. Until one is saved, the level is fpvOS's: its launcher writes
+`KESTREL_NATIVE_BRIGHTNESS` (5 of 10) and unblanks `bl_power` before Kestrel
+starts, and Kestrel shows that level as found.
+
+The same runtime runs the VR04 HD Pro and the Nano VRX (fpvOS `p1-gnd`). The
+Pro's display bridge has no backlight node and the Nano VRX is HDMI, so the
+control is not offered there: Brightness stays the read-only MONITOR row, as on
+the Ascent VRX and SteadyDigital.
+
 For offline UI bring-up, use `--no-radio --show-menu` and the packaged assets.
 Offline mode opens the decoder only when local playback is requested, so
 menus can run without decoder firmware. Live-radio mode retains its existing

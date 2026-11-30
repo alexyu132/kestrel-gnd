@@ -222,7 +222,10 @@ std::vector<MenuRow> Model::rows(uint64_t now) const {
             reading("bg_video", "Background Video", "STATIC", "The compiled artwork is cached and drawn only when it changes."),
             reading("picture_size", "Picture Size", "FULL", "The native display driver currently exposes fixed full-screen planes. Hardware scaling needs driver support."),
             choice("ui_scale", "UI Scaling", ui_scale-5, scales, "Size of HUD type and menu contents. The menu panel stays put."),
-            reading("brightness", "Brightness", "MONITOR", "Use the external monitor's brightness control. HDMI does not expose a local panel backlight."),
+            // Editable only where the platform publishes a backlight control
+            // (a built-in panel); on HDMI it is the monitor's.
+            backend.controls.count("brightness") ? unavailable("brightness", "Brightness", "The built-in screen's backlight. Saved, and set again at the next start.") :
+                reading("brightness", "Brightness", "MONITOR", "Use the external monitor's brightness control. HDMI does not expose a local panel backlight."),
             heading("ADVANCED"),
             backend.controls.count("screen_mode") ? unavailable("screen_mode", "Screen Mode", "Select the HDMI output resolution and refresh rate. Confirm the new picture within 15 seconds or it will revert.") : reading("screen_mode", "Screen Mode", screen_mode, "The current HDMI output mode."),
             reading("frame_mode", "Frame Mode", "FULL DECODE", "The decoder receives whole pictures; only complete decoded frames are displayed."),
