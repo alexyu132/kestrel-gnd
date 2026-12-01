@@ -25,6 +25,11 @@ constexpr unsigned max_buffers = 32, packet_bytes = 4 * 1024 * 1024;
 // this count cap only bounds metadata for pathological tiny access units.
 constexpr size_t pending_frames = 128, pending_bytes = 8 * 1024 * 1024;
 constexpr uint64_t pending_age_us = 150000;
+// A picture fed by reference is held in the radio's pool (base/video_pool)
+// while this many buffers stay free for the radio and the DVR, else copied:
+// the DVR's own rule (dvr/recording_target.hpp, kRecordingPoolReserve), so a
+// burst here never leaves the radio without a buffer for the next picture.
+constexpr int pool_reserve = 8;
 constexpr auto output_type = V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE;
 constexpr auto capture_type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
 uint64_t now_us() {
@@ -134,6 +139,15 @@ void VdecV4l2::wake() {
 void VdecV4l2::cleanup() { quit_ = true; }
 void VdecV4l2::feed_packet_to_decoder(void *data, int len, int64_t pts, uint64_t recv, uint8_t nal,
                                       uint32_t enc, uint32_t proc, bool key) {
+    enqueue(static_cast<const uint8_t *>(data), len, nullptr, pts, recv, nal, enc, proc, key);
+}
+void VdecV4l2::feed_picture(const bus::PictureRef &pic, int64_t pts, uint64_t recv, uint8_t nal,
+                            uint32_t enc, uint32_t proc) {
+    if (pic)
+        enqueue(pic->data(), int(pic->len), &pic, pts, recv, nal, enc, proc, false);
+}
+void VdecV4l2::enqueue(const uint8_t *data, int len, const bus::PictureRef *pic, int64_t pts, uint64_t recv,
+                       uint8_t nal, uint32_t enc, uint32_t proc, bool key) {
     if (len <= 0 || unsigned(len) > packet_bytes || quit_ || failed_)
         return;
     std::lock_guard<std::mutex> lock(mutex_);
@@ -141,7 +155,7 @@ void VdecV4l2::feed_packet_to_decoder(void *data, int len, int64_t pts, uint64_t
     int parameter = hevc ? (nal >= 32 && nal <= 34 ? nal - 32 : -1) : (nal == 7 ? 0 : nal == 8 ? 1 : -1);
     if (parameter >= 0) {
         if (len <= 65536)
-            parameters_[parameter].assign(static_cast<uint8_t *>(data), static_cast<uint8_t *>(data) + len);
+            parameters_[parameter].assign(data, data + len);
         return;
     }
     if (hevc ? nal > 31 : nal != 1 && nal != 5)
@@ -167,9 +181,14 @@ void VdecV4l2::feed_packet_to_decoder(void *data, int len, int64_t pts, uint64_t
         ++dropped_;
         return;
     }
-    p.bytes.insert(p.bytes.end(), static_cast<uint8_t *>(data), static_cast<uint8_t *>(data) + len);
-    size_t bytes = p.bytes.size();
-    for (const auto& queued : packets_) bytes += queued.bytes.size();
+    // The picture's bytes are copied once, into the OUTPUT buffer, when the
+    // pool can spare its buffer until then; else here, as any packet is.
+    if (pic && (*pic)->pool && (*pic)->pool->free_count() >= pool_reserve)
+        p.pic = *pic;
+    else
+        p.bytes.insert(p.bytes.end(), data, data + len);
+    size_t bytes = p.size();
+    for (const auto& queued : packets_) bytes += queued.size();
     const uint64_t age = packets_.empty() ? 0 : now_us() - packets_.front().timing.decode_start_us;
     if (packets_.size() >= pending_frames || bytes > pending_bytes || age > pending_age_us) {
         const auto overflows = ++overflows_;
@@ -183,6 +202,8 @@ void VdecV4l2::feed_packet_to_decoder(void *data, int len, int64_t pts, uint64_t
     }
     p.pts = pts;
     p.timing = {recv, now_us(), enc, proc, key, next_slice_times_};
+    if (p.pic) ++held_;
+    else if (pic) ++copied_;
     packets_.push_back(std::move(p));
     if (packets_.size() > peak_pending_) peak_pending_ = packets_.size();
     ready_ = true;
@@ -267,9 +288,15 @@ void VdecV4l2::decode() {
                 }
                 const auto wait = now_us() - p.timing.decode_start_us;
                 if (wait > peak_wait_us_) peak_wait_us_ = wait;
-                if (p.bytes.size() > out[i]->size)
+                const size_t used = p.size();
+                if (used > out[i]->size)
                     throw std::runtime_error("compressed frame exceeds driver buffer");
+                // Parameter sets first (a keyframe), then the picture: from the
+                // pool where it was held, which this packet then lets go of.
                 memcpy(out[i]->ptr, p.bytes.data(), p.bytes.size());
+                if (p.pic)
+                    memcpy(static_cast<uint8_t *>(out[i]->ptr) + p.bytes.size(), p.pic->data(), p.pic->len);
+                p.pic.reset();
                 // Monotonically unique timestamps associate output with input even
                 // when radio PTS is zero; frame timing remains the original values.
                 uint64_t stamp = uint64_t(p.pts) + 1;
@@ -277,7 +304,7 @@ void VdecV4l2::decode() {
                 if (stamps.size() > 128)
                     stamps.clear();
                 const auto submit = now_us();
-                queue(dev.fd, output_type, i, out[i]->size, p.bytes.size(), stamp);
+                queue(dev.fd, output_type, i, out[i]->size, used, stamp);
                 if (ltrace::on()) ltrace::rec(ltrace::kDecPut, submit, uint32_t(p.pts), now_us());
                 busy[i] = true;
                 if (!dev.output_on) {
@@ -416,10 +443,11 @@ void VdecV4l2::decode() {
             }
         if (now_us() - last_report >= 5000000) {
             last_report = now_us();
-            printf("v4l2: decoded=%llu dropped=%llu queue_overflows=%llu capture_errors=%llu peak_pending=%llu peak_wait=%.1fms\n",
+            printf("v4l2: decoded=%llu dropped=%llu queue_overflows=%llu capture_errors=%llu peak_pending=%llu peak_wait=%.1fms held=%llu copied=%llu\n",
                    (unsigned long long)frames_.load(), (unsigned long long)dropped_.load(),
                    (unsigned long long)overflows_.load(), (unsigned long long)capture_errors_.load(),
-                   (unsigned long long)peak_pending_.load(), peak_wait_us_.load() / 1000.0);
+                   (unsigned long long)peak_pending_.load(), peak_wait_us_.load() / 1000.0,
+                   (unsigned long long)held_.load(), (unsigned long long)copied_.load());
         }
         // Silence on RF is normal; a decoder with outstanding work must make progress.
         if(paused_)last_progress=now_us();

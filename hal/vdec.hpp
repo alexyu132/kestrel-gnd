@@ -7,6 +7,7 @@
 #include <memory>
 #include <mutex>
 
+#include "base/bus.hpp"
 #include "base/slice_times.hpp"
 #include "hal/picture.hpp"
 
@@ -56,6 +57,14 @@ class Vdec {
     public:
         // Feed a compressed packet (e.g., from RTP) to the decoder
         virtual void feed_packet_to_decoder(void* data_p, int data_len, int64_t pts, uint64_t recv_ts, uint8_t nal_type, uint32_t encode_delay_us, uint32_t processing_delay_us, bool is_key_override = false) = 0;
+
+        // A whole picture as the radio built it, in its pool buffer (the
+        // arguments otherwise as feed_packet_to_decoder). A decoder that
+        // queues pictures may hold the reference instead of copying the
+        // bytes; the rest take them as a packet, as always.
+        virtual void feed_picture(const bus::PictureRef& pic, int64_t pts, uint64_t recv_ts, uint8_t nal_type, uint32_t encode_delay_us, uint32_t processing_delay_us) {
+            feed_packet_to_decoder(pic->data(), int(pic->len), pts, recv_ts, nal_type, encode_delay_us, processing_delay_us);
+        }
 
         // Streamed pictures: the decoder starts on a picture's first slice and
         // takes the rest as it arrives (stream_append), instead of waiting for

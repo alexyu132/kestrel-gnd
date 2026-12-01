@@ -21,6 +21,7 @@ public:
     bool playback_failed() const {return playback_failed_;}
     void feed_playback(void* data,int len,int64_t pts,uint64_t recv,uint8_t nal,bool key=false);
     void feed_packet_to_decoder(void*,int,int64_t,uint64_t,uint8_t,uint32_t,uint32_t,bool=false) override;
+    void feed_picture(const bus::PictureRef&,int64_t,uint64_t,uint8_t,uint32_t,uint32_t) override;
     // Temporarily yield the hardware to an offline export. HDMI/UI stay alive.
     void suspend(bool on);
     bool suspended() const;

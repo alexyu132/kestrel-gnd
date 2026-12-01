@@ -648,8 +648,9 @@ void VideoOut::late_slice() {
 
 // Hand the decoder a picture, or with stream_slices > 1 the first slice of one
 // that many slices long (the rest by Vdec::stream_append), stamped as the
-// picture open in au_*.
-void VideoOut::feed_au(const uint8_t *data, size_t len, int stream_slices) {
+// picture open in au_*. A whole picture in its pool buffer (pic) goes by
+// reference: a decoder that queues it need not copy it.
+void VideoOut::feed_au(const uint8_t *data, size_t len, int stream_slices, const bus::PictureRef *pic) {
     // This AU's OWN first-slice arrival, not the arrival of the read that
     // happens to be flushing it - see au_first_recv_us.
     const uint64_t au_recv = au_first_recv_us_ ? au_first_recv_us_ : now_us();
@@ -672,6 +673,8 @@ void VideoOut::feed_au(const uint8_t *data, size_t len, int stream_slices) {
     if (stream_slices > 1)
         vdec_->stream_start((void *)data, (int)len, au_pts_, au_recv, au_nal_type_,
                            enc_us, proc_us, stream_slices);
+    else if (pic)
+        vdec_->feed_picture(*pic, au_pts_, au_recv, au_nal_type_, enc_us, proc_us);
     else
         vdec_->feed_packet_to_decoder((void *)data, (int)len, au_pts_, au_recv, au_nal_type_,
                                      enc_us, proc_us);
@@ -787,7 +790,7 @@ void VideoOut::flush_access_unit(uint64_t recv_us) {
     if (have && vdec_ && decode_enabled_) {
         const uint64_t au_recv = au_first_recv_us_ ? au_first_recv_us_ : recv_us;
         if (!au_streamed_) {
-            feed_au(au_pic_->data(), au_pic_->len, 0);
+            feed_au(au_pic_->data(), au_pic_->len, 0, &au_pic_);
         } else if (!au_stream_done_) {
             send_held_slices();
             vdec_->stream_end(au_pts_);

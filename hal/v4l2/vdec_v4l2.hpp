@@ -16,21 +16,31 @@ class VdecV4l2 final : public Vdec {
     ~VdecV4l2();
     void feed_packet_to_decoder(void *, int, int64_t, uint64_t, uint8_t, uint32_t, uint32_t,
                                 bool = false) override;
+    // Queued by reference while the pool has room to spare, else copied.
+    void feed_picture(const bus::PictureRef &, int64_t, uint64_t, uint8_t, uint32_t, uint32_t) override;
     void run_frame() override;
     void cleanup() override;
     bool keyframe_in() const override { return ready_.load(); }
     uint64_t last_frame_us() const override { return last_frame_us_.load(); }
     uint64_t frames() const { return frames_.load(); }
     uint64_t dropped() const { return dropped_.load(); }
+    uint64_t held() const { return held_.load(); }       // pictures queued by reference
+    uint64_t copied() const { return copied_.load(); }   // pictures fed by reference but copied
     bool failed() const override { return failed_.load(); }
     void pause_input(bool on) override { paused_=on; }
 
   private:
+    // What goes into one OUTPUT buffer: bytes (a keyframe's parameter sets,
+    // then the picture where it was copied), then pic's picture where held.
     struct Packet {
         std::vector<uint8_t> bytes;
+        bus::PictureRef pic;
         int64_t pts = 0;
         timing_stats timing{};
+        size_t size() const { return bytes.size() + (pic ? pic->len : 0); }
     };
+    void enqueue(const uint8_t *data, int len, const bus::PictureRef *pic, int64_t pts, uint64_t recv,
+                 uint8_t nal, uint32_t enc, uint32_t proc, bool key);
     void decode();
     bool offline_;
     VideoCodec codec_;
@@ -48,4 +58,5 @@ class VdecV4l2 final : public Vdec {
     std::atomic<bool> paused_{false};
     std::atomic<uint64_t> frames_{0}, dropped_{0}, last_frame_us_{0};
     std::atomic<uint64_t> overflows_{0}, capture_errors_{0}, peak_pending_{0}, peak_wait_us_{0};
+    std::atomic<uint64_t> held_{0}, copied_{0};
 };

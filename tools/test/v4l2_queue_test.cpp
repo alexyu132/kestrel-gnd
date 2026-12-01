@@ -1,6 +1,7 @@
 #include <atomic>
 #include "hal/v4l2/vdec_v4l2.hpp"
 #include <cstdio>
+#include <cstring>
 #include <stdexcept>
 #include <vector>
 #include <thread>
@@ -44,7 +45,34 @@ int main() {
         check(!decoder.keyframe_in(), "Stale unconsumed video must request a fresh keyframe");
         feed(19);
         check(decoder.keyframe_in(), "Age limit did not recover on a keyframe");
-        puts("PASS: SDIO burst tolerance, bounded backlog and keyframe recovery");
+
+        // Pictures by reference: held in the radio's pool while it keeps 8
+        // buffers free, copied below that, all given back when the queue
+        // overflows. No decode thread, so the queue only fills.
+        std::vector<uint8_t> memory(32 * 4096);
+        bus::PicturePool pool(memory.data(), 32, 4096, 0);
+        VdecV4l2 pictures(VideoCodec::H265, "", {}, &stop);
+        for (uint8_t type : {32, 33, 34})
+            pictures.feed_packet_to_decoder(data, sizeof(data), 1, 0, type, 0, 0);
+        auto feed_picture = [&](uint8_t type) {
+            bus::PictureRef pic = pool.acquire();   // the radio's buffer for the next picture
+            check(bool(pic), "The decoder's queue left the radio without a buffer");
+            std::memcpy(pic->data(), data, sizeof(data));
+            pic->len = sizeof(data);
+            pictures.feed_picture(pic, 1, 0, type, 0, 0);
+        };                                          // the radio lets go of it
+        feed_picture(19);
+        check(pictures.keyframe_in() && pictures.held() == 1 && pool.free_count() == 31,
+              "A keyframe fed by reference was not held in the pool");
+        for (int i = 0; i < 40; ++i) feed_picture(1);
+        check(pictures.held() == 24 && pictures.copied() == 17 && pool.free_count() == 8,
+              "The queue held pool buffers past the reserve, or copied while it had room");
+        for (int i = 0; i < 128; ++i) feed_picture(1);
+        check(!pictures.keyframe_in(), "The picture-count limit no longer bounds a held backlog");
+        check(pool.free_count() == 32, "An overflow kept pool buffers");
+        feed_picture(19);
+        check(pictures.keyframe_in() && pool.free_count() == 31, "Held keyframe did not recover after overflow");
+        puts("PASS: SDIO burst tolerance, bounded backlog, keyframe recovery and pool-held pictures");
         return 0;
     } catch (const std::exception& e) { fprintf(stderr, "FAIL: %s\n", e.what()); return 1; }
 }

@@ -56,6 +56,14 @@ void SourceDecoder::feed_packet_to_decoder(void* data,int len,int64_t pts,uint64
         active_->feed_packet_to_decoder(data,len,pts,recv,nal,enc,proc,key);
     }
 }
+// A live picture by reference: no parameter sets come this way to keep.
+void SourceDecoder::feed_picture(const bus::PictureRef& pic,int64_t pts,uint64_t recv,uint8_t nal,uint32_t enc,uint32_t proc) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if(active_ && !wanted_ && !playing_ && active_generation_==generation_) {
+        active_->set_next_slice_times(std::move(next_slice_times_));
+        active_->feed_picture(pic,pts,recv,nal,enc,proc);
+    }
+}
 bool SourceDecoder::keyframe_in() const {
     std::lock_guard<std::mutex> lock(mutex_);
     // A player is not a live-stream loss and must not trigger IDR requests.

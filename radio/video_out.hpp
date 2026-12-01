@@ -117,7 +117,8 @@ public:
 private:
     bool au_begin();                 // a buffer for a new picture
     bool au_append(const uint8_t* nal, size_t len, uint32_t* at);   // false: it does not fit
-    void feed_au(const uint8_t* data, size_t len, int stream_slices);
+    // pic: the whole picture is data/len of this pool buffer, fed by reference.
+    void feed_au(const uint8_t* data, size_t len, int stream_slices, const bus::PictureRef* pic = nullptr);
     void drop_au();                  // the open picture goes, a streamed one ended in the decoder
     void flush_access_unit(uint64_t recv_us);
     void learn_last_slice(int max_addr, int slices);
