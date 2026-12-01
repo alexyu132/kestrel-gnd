@@ -203,7 +203,8 @@ std::vector<MenuRow> Model::rows(uint64_t now) const {
             heading("ADVANCED"),
             backend.controls.count("screen_mode") ? unavailable("screen_mode", "Screen Mode", "Select the HDMI output resolution and refresh rate. Confirm the new picture within 15 seconds or it will revert.") : reading("screen_mode", "Screen Mode", screen_mode, "The current HDMI output mode."),
             reading("frame_mode", "Frame Mode", "FULL DECODE", "The decoder receives whole pictures; only complete decoded frames are displayed."),
-            unavailable("beam_race", "Beam Racing", "Show a picture from its first strip, the rest decoded into the buffer being scanned: ~10 ms less latency, a visible tear where the beam passes the decoder. Off is the safe default; only helps at 4 strips. A whole-picture DVR recording turns the strips (and this) off while it runs; a strip-tracks recording does not.")};
+            unavailable("beam_race", "Beam Racing", "Show a picture from its first strip, the rest decoded into the buffer being scanned: ~10 ms less latency, a visible tear where the beam passes the decoder. Off is the safe default; only helps at 4 strips. A whole-picture DVR recording turns the strips (and this) off while it runs; a strip-tracks recording does not."),
+            unavailable("genlock", "Genlock", "Slave the air unit's camera phase to this panel's vblank, so pictures land a fixed slack before the deadline: ~3 ms less display wait once locked. The panel trim freezes while it is on. Needs a kestrel-air air unit that says genlock=1; with anything else it does nothing. Off is the safe default; lock takes a minute or two to settle, and if the phase does not converge the panel lock resumes on its own.")};
     }
     if (tab == 4) return {
         reading("dvr_source", "Source", "FPV STREAM", "Records the received video. Screen capture requires a hardware compositor-to-encoder path."),

@@ -2,6 +2,8 @@
 #include "hal/vdec.hpp"
 #include "display/ascent_mode.hpp"
 #include "base/damage.hpp"
+#include <cstdint>
+#include <functional>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -29,6 +31,13 @@ class PlaneScreen : public hal::FrameSink {
     // Beam racing (Ar9311Screen only): show a picture from its first strip.
     // Other screens ignore it.
     virtual void set_beam_race(bool) {}
+    // Genlock (Ar9311Screen only): the air unit's camera phase chases this
+    // panel's vblank. Other screens ignore it. The sender carries the phase
+    // error (us, + = the camera's frame starts late) to the air unit; the
+    // screen calls it at most once a second, on its own thread. Set once at
+    // startup, before the screen's thread starts.
+    virtual void set_genlock(bool) {}
+    virtual void set_genlock_sender(std::function<void(int32_t)>) {}
     struct VideoStats {
         uint64_t stamp_us = 0;
         int width = 0, height = 0, fps = 0;

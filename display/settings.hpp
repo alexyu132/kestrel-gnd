@@ -49,6 +49,12 @@ inline constexpr Setting<int> video_halves{"video_halves", 1};
 // up from its first strip, tearing allowed. Off by default: it trades a
 // visible tear for ~10 ms, and only helps at 4 strips.
 inline constexpr Setting<int> beam_race{"beam_race", 0};
+// Genlock on the AR9311 screen (display/ar9311_screen.cpp): the camera's
+// frame phase chases the panel's vblank instead of the panel chasing the
+// camera (the phase error goes to the air unit once a second, the panel
+// trim freezes while it is on). Off by default: it takes a minute or two
+// to settle, and needs a kestrel-air air unit that says genlock=1.
+inline constexpr Setting<int> genlock{"genlock", 0};
 // VSync (atomic commits) or not; no display at all (benchmarks).
 inline constexpr Setting<bool> vsync{"vsync", false};
 inline constexpr Setting<bool> no_display{"no_display", false};

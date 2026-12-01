@@ -200,6 +200,10 @@ void Ar8030Link::request_setting(int field, int value) {
     pending_settings.push_back({field, value});
 }
 
+bool Ar8030Link::air_takes_genlock() const {
+    return (air_info_feat_.load() & kAirFeatGenlock) != 0;
+}
+
 void Ar8030Link::run() {
     // stdout is block-buffered when redirected to a file; line-buffer it so
     // the connect/socket diagnostics below actually reach the log.

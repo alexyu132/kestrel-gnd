@@ -296,6 +296,9 @@ class Ar8030Link : public radio::Link, private radio::VideoOut::Source {
         // radio::CamField. Same reason as pending_mode_index: the menu must
         // not call the SDK.
         void request_setting(int field, int value);
+        // Whether the air unit on this link takes the genlock phase error
+        // (its info said genlock=1): the menu's Genlock row and its apply.
+        bool air_takes_genlock() const;
 
         // RF controls. Which of these the baseband actually honours is decided
         // at run time in configure_link() from the ioctl return codes - on this

@@ -261,6 +261,9 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
         // Beam racing (saved setting; /tmp/kestrel-beamrace overrides it
         // while present, display/ar9311_screen.cpp).
         receiver.screen->set_beam_race(settings.get(display::setting::beam_race) != 0);
+        // Genlock (saved setting): the camera chases the panel. The phase
+        // error's sender is wired once the link exists, below.
+        receiver.screen->set_genlock(settings.get(display::setting::genlock) != 0);
         auto preview_sink=std::make_shared<PreviewSink>(thumbnails,receiver.screen);
         auto source_decoder=std::make_shared<hal::SourceDecoder>([&] {
             return platform::make_software_decoder(o.platform,codec,preview_sink,&stop);
@@ -292,6 +295,11 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
             {codec,recorder,3,[&]{return settings.get(dvr::setting::dvr_strip_tracks);}},
         };
         Ar8030Link link(radio_model, o.link, settings, codec, receiver.decoder, &stop);
+        // Genlock's phase error goes from the display's ClockLock update to
+        // the air unit (display/ar9311_screen.cpp): the screen calls this,
+        // at most once a second, on its own thread; request_setting only
+        // queues it for the radio thread.
+        receiver.screen->set_genlock_sender([&link](int32_t err_us) { link.request_setting(CAM_GENLOCK, err_us); });
         link.add_video_sink(&recording_sink);
         for(int k=0;k<4;++k) link.set_strip_sink(k,&strip_sinks[k]);
         // Strips (kestrel-air's, the P1's): each decoded by a Wave5 decoder of
@@ -440,6 +448,16 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
                 settings.flush();
                 receiver.screen->set_beam_race(on);
                 return std::string(on ? "Beam racing on" : "Beam racing off");
+            }
+            if(id=="genlock") {
+                const bool on = value != 0;
+                if(on && !link.air_takes_genlock())
+                    throw std::runtime_error("This air unit does not take genlock (it never said genlock=1)");
+                settings.set(display::setting::genlock, on ? 1 : 0);
+                settings.flush();
+                receiver.screen->set_genlock(on);
+                return std::string(on ? "Genlock on - the camera chases the panel; lock takes a minute or two"
+                                      : "Genlock off - the panel lock resumes");
             }
             if(id=="dvr_mode") {
                 const bool on = value != 0;
@@ -712,6 +730,16 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
             beam_control.value=settings.get(display::setting::beam_race);
             beam_control.text=beam_control.value ? "ON" : "OFF";
             beam_control.choices={{0,"OFF"},{1,"ON"}};
+            auto& genlock_control=model.backend.controls["genlock"];
+            genlock_control={}; genlock_control.known=true;
+            genlock_control.enabled=model.backend.air_info.count("genlock") != 0;
+            genlock_control.value=settings.get(display::setting::genlock);
+            genlock_control.text=genlock_control.value ? "ON" : "OFF";
+            genlock_control.choices={{0,"OFF"},{1,"ON"}};
+            if(!genlock_control.enabled)
+                genlock_control.reason=telemetry.link_valid(now)
+                    ? "This air unit does not take genlock (it never said genlock=1)."
+                    : "Connect an air unit that takes genlock.";
             auto& dvr_mode_control=model.backend.controls["dvr_mode"];
             dvr_mode_control={}; dvr_mode_control.known=true; dvr_mode_control.enabled=true;
             dvr_mode_control.value=settings.get(dvr::setting::dvr_strip_tracks) ? 1 : 0;
