@@ -300,7 +300,7 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
         // the air unit (display/ar9311_screen.cpp): the screen calls this,
         // at most once a second, on its own thread; request_setting only
         // queues it for the radio thread.
-        receiver.screen->set_genlock_sender([&link](int32_t err_us) { link.request_setting(CAM_GENLOCK, err_us); });
+        receiver.screen->set_genlock_sender([&link](int32_t err_us) { link.request_setting(radio::CAM_GENLOCK, err_us); });
         link.add_video_sink(&recording_sink);
         for(int k=0;k<4;++k) link.set_strip_sink(k,&strip_sinks[k]);
         // Strips (kestrel-air's, the P1's): each decoded by a Wave5 decoder of
