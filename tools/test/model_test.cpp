@@ -334,8 +334,8 @@ static void commands_test(Rig& b, HudLike& h) {
     CHECK(b.model.radio().set_link_profile(-1).value == 1);
     b.model.take_commands(f);                   // carried out: held and shown
     CHECK(std::get<radio::cmd::LinkProfile>(f.applied.back()).profile == 1 && f.h.link_profile == 1);
-    // Max Exposure: saved too, 4 ms until asked.
-    CHECK(st.get(rs::ar8030_max_exp_us) == 4000);
+    // Max Exposure: saved too, none until asked.
+    CHECK(st.get(rs::ar8030_max_exp_us) == 0);
     const Ticket te = b.model.encoder().set_max_exposure(2000);
     CHECK(te.value == 2000 && st.get(rs::ar8030_max_exp_us) == 2000);
     // Strips: 2 until asked, saved as asked.

@@ -15,8 +15,9 @@ namespace radio::setting {
 inline constexpr Setting<int> ar8030_chan_mhz{"ar8030_chan_mhz", 0};
 inline constexpr Setting<int> ar8030_chan_hop{"ar8030_chan_hop", 0};
 inline constexpr Setting<int> ar8030_max_kbps{"ar8030_max_kbps", 0};
-// VIDEO > Max Exposure: the air unit's auto exposure goes no longer, us (0 none).
-inline constexpr Setting<int> ar8030_max_exp_us{"ar8030_max_exp_us", 4000};
+// VIDEO > Max Exposure: the air unit's auto exposure goes no longer, us (0 none,
+// the default: a cap trades the picture indoors for a few ms, the pilot's choice).
+inline constexpr Setting<int> ar8030_max_exp_us{"ar8030_max_exp_us", 0};
 // VIDEO > Strips: the strips a kestrel-air that has them encodes each picture
 // in (KA_CMD_STRIPS), sent as each one, joined again here; 1: whole pictures.
 // 2 by default: row 0 lit 35.5-36.4 ms (whole pictures 39.3) with one join;

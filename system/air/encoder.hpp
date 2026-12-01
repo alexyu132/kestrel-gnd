@@ -40,7 +40,7 @@ static const char* kArMaxExpLabels[] = { "1 ms", "2 ms", "3 ms", "4 ms", "5 ms",
 static const int kArMaxExpCount = 9;
 static inline int ar_maxexp_index(int us) {
     for (int i = 0; i < kArMaxExpCount; i++) if (kArMaxExpVals[i] == us) return i;
-    return 3;   // 4 ms
+    return kArMaxExpCount - 1;   // OFF
 }
 // Strips: each picture encoded and sent as strips of rows, the top one out of
 // the air unit's encoder sooner (ar8030_strips; OFF: whole pictures).
