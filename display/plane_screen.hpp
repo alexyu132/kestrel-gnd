@@ -26,6 +26,9 @@ class PlaneScreen : public hal::FrameSink {
     // Which air unit the pictures come from (its radio MAC, hex): a screen
     // that follows the camera keeps each one's camera rate.
     virtual void set_source(const std::string&) {}
+    // Beam racing (Ar9311Screen only): show a picture from its first strip.
+    // Other screens ignore it.
+    virtual void set_beam_race(bool) {}
     struct VideoStats {
         uint64_t stamp_us = 0;
         int width = 0, height = 0, fps = 0;

@@ -556,8 +556,11 @@ class Ar8030Link : public radio::Link, private radio::VideoOut::Source {
         // ... and 720p90=1: it has 720p at 90 fps (the P1 Air), which the
         // Video Mode row offers it (asked for at 90: sky::kFpvModes).
         static constexpr uint16_t kAirFeat720p90 = 0x4000;
+        // ... and genlock=1: it takes the genlock phase error (sky 0x45)
+        // while it runs, and trims its sensor VBLANK to close it.
+        static constexpr uint16_t kAirFeatGenlock = 0x8000;
         static constexpr uint16_t kAirInfoFeats = kAirFeat864p144 | kAirFeatPwr400 | kAirFeatMaxExp |
-                                                  kAirFeatStrips | kAirFeat720p90;
+                                                  kAirFeatStrips | kAirFeat720p90 | kAirFeatGenlock;
         // No feature bits, only AirInfo::said, for the INFO tab: its frame
         // (KA_MSG_FRAME) came, and its info says the sensor's readout.
         static constexpr uint16_t kAirSaidFrameClock = 0x200;

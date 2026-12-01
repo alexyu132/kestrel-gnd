@@ -45,6 +45,10 @@ inline constexpr Setting<int> vrr_halves{"vrr_halves", 1};
 // decoded, and pictures in halves on two planes.
 inline constexpr Setting<int> early_present{"early_present", 1};
 inline constexpr Setting<int> video_halves{"video_halves", 1};
+// Beam racing on the AR9311 screen (display/ar9311_screen.cpp): a picture
+// up from its first strip, tearing allowed. Off by default: it trades a
+// visible tear for ~10 ms, and only helps at 4 strips.
+inline constexpr Setting<int> beam_race{"beam_race", 0};
 // VSync (atomic commits) or not; no display at all (benchmarks).
 inline constexpr Setting<bool> vsync{"vsync", false};
 inline constexpr Setting<bool> no_display{"no_display", false};

@@ -788,6 +788,7 @@ void Ar8030Link::apply_pending_settings() {
             case CAM_AIR_LOGS:  cmd = sky::CMD_KA_LOGS;        name = "air flight logs"; break;
             case CAM_MAX_EXP_US: cmd = sky::CMD_KA_MAX_EXP;    name = "exposure cap us"; break;
             case CAM_STRIPS:    cmd = sky::CMD_KA_STRIPS;      name = "strips a picture"; break;
+            case CAM_GENLOCK:   cmd = sky::CMD_KA_GENLOCK;     name = "genlock phase error us"; break;
             case CAM_WORK_LIST: cmd = sky::CMD_SET_WORK_CHAN_LIST; name = "work channels"; break;
             case CAM_HOP_ON:    cmd = sky::CMD_SET_BB_FREQ;    name = "own hopping on, from kHz"; break;
             case CAM_HOP_OFF:   cmd = sky::CMD_SET_BB_FREQ;    name = "own hopping off, at kHz"; break;
@@ -810,6 +811,13 @@ void Ar8030Link::apply_pending_settings() {
         }
         // Strips likewise (strips=N/M): its info asks again while it differs.
         if (item.first == CAM_STRIPS && air_strips_max_ < 2) continue;
+        // Genlock likewise (genlock=1): only to an air unit whose info says
+        // it takes it. The value is the phase error in us, s32, sent as the
+        // default u32 payload below (the air reads it signed, LE).
+        if (item.first == CAM_GENLOCK && !(air_info_feat_ & kAirFeatGenlock)) {
+            printf("ar8030: %s = %d kept for an air unit that takes it\n", name, item.second);
+            continue;
+        }
         // ar_ldy_gnd 0x89060 builds this one as {cmd 0x23, len 1}: a single
         // byte, unlike most camera settings, which are a u32.
         // Payload width differs per command: ar_ldy_gnd 0x88fd8 writes cmd 0x22
@@ -985,6 +993,7 @@ void Ar8030Link::note_air_info(const uint8_t *pl, size_t n) {
             if (e.first == "720p90" && e.second == "1") xf |= kAirFeat720p90;
             if (e.first == "pwr400" && e.second == "1") xf |= kAirFeatPwr400;
             if (e.first == "maxexp" && e.second == "1") xf |= kAirFeatMaxExp;
+            if (e.first == "genlock" && e.second == "1") xf |= kAirFeatGenlock;
             int sn = 0, sm = 0;
             if (e.first == "strips" && sscanf(e.second.c_str(), "%d/%d", &sn, &sm) == 2 && sm > 1 &&
                 strips_supported())

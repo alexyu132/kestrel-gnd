@@ -202,7 +202,8 @@ std::vector<MenuRow> Model::rows(uint64_t now) const {
             reading("brightness", "Brightness", "MONITOR", "Use the external monitor's brightness control. HDMI does not expose a local panel backlight."),
             heading("ADVANCED"),
             backend.controls.count("screen_mode") ? unavailable("screen_mode", "Screen Mode", "Select the HDMI output resolution and refresh rate. Confirm the new picture within 15 seconds or it will revert.") : reading("screen_mode", "Screen Mode", screen_mode, "The current HDMI output mode."),
-            reading("frame_mode", "Frame Mode", "FULL DECODE", "The decoder receives whole pictures; only complete decoded frames are displayed.")};
+            reading("frame_mode", "Frame Mode", "FULL DECODE", "The decoder receives whole pictures; only complete decoded frames are displayed."),
+            unavailable("beam_race", "Beam Racing", "Show a picture from its first strip, the rest decoded into the buffer being scanned: ~10 ms less latency, a visible tear where the beam passes the decoder. Off is the safe default; only helps at 4 strips, and does nothing while DVR is on (no strips).")};
     }
     if (tab == 4) return {
         reading("dvr_source", "Source", "FPV STREAM", "Records the received video. Screen capture requires a hardware compositor-to-encoder path."),

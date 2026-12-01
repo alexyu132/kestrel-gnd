@@ -12,6 +12,7 @@
 // [0, refresh). A trim of +1 ppm (a slower screen) moves every later vblank,
 // and so the slack, by +1 us a second against the camera.
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <deque>
 
@@ -25,6 +26,20 @@ class ClockLock {
         // to 9 ms): at 4 ms ~0.3 refreshes a second still repeated, at 7 ms
         // ~0.05, and a picture waits about what it did at a random phase.
         double target_slack_us = 7000;
+        // Beam racing (display/ar9311_screen.cpp): the ready event is the
+        // first strip, not the whole picture, so the slack is that strip's,
+        // and it can sit at the knee above: 4 ms, ~0.3 refreshes a second
+        // repeated. The screen switches the lock to this target while beam
+        // racing, and back to target_slack_us when it stops. A frame that
+        // misses its deadline under beam racing costs the same as a repeat
+        // today: the whole picture flips at the next vblank instead.
+        // On the VR04 HD the panel is a fixed 60.00 Hz DSI raster
+        // (148.5 MHz, Htotal 2200, Vtotal 1125), so the same knee applies;
+        // the row time the gate uses (14.81 us) is exact for this panel.
+        // Nothing here is VRX Pro tuning - the VRX Pro never uses this
+        // lock (its phase lock is VOP2 frame length,
+        // display/display_lock.cpp).
+        double beam_slack_us = 4000;
         // How fast the trim may move: the PCR followed 1-5 ppm/s ramps clean
         // (0 -> 400 -> 0 at 1, +-200 at 5), re-locked at 7.
         double slew_ppm_per_s = 4.0;
@@ -48,6 +63,32 @@ class ClockLock {
 
     explicit ClockLock(double trim_ppm = 0) : ClockLock(Config{}, trim_ppm) {}
     ClockLock(Config c, double trim_ppm) : c_(c), trim_(clamp_trim(trim_ppm)), base_(trim_) {}
+    // beam_race_ is atomic (set from the menu thread, read on the screen
+    // thread): an explicit copy, since an atomic member deletes the
+    // implicit one. Copying carries the mode with it; the screen's start
+    // reset preserves it separately (clock_lock_start).
+    ClockLock(const ClockLock& o)
+        : c_(o.c_), trim_(o.trim_), base_(o.base_), have_(o.have_), estimated_(o.estimated_),
+          last_t_(o.last_t_), last_slack_(o.last_slack_), phase_(o.phase_), integral_(o.integral_),
+          updates_(o.updates_), history_(o.history_) {
+        beam_race_.store(o.beam_race_.load());
+    }
+    ClockLock& operator=(const ClockLock& o) {
+        if (this == &o) return *this;
+        c_ = o.c_;
+        trim_ = o.trim_;
+        base_ = o.base_;
+        have_ = o.have_;
+        estimated_ = o.estimated_;
+        beam_race_.store(o.beam_race_.load());
+        last_t_ = o.last_t_;
+        last_slack_ = o.last_slack_;
+        phase_ = o.phase_;
+        integral_ = o.integral_;
+        updates_ = o.updates_;
+        history_ = o.history_;
+        return *this;
+    }
 
     // A second's pictures: their median slack at time t (s). Returns the trim
     // to apply, ppm.
@@ -83,7 +124,7 @@ class ClockLock {
         // inside [0, refresh), never round it. As fast as can still be undone
         // in time at the trim's slew (stopping distance v^2 / 2a), slower near
         // the target.
-        const double err = c_.target_slack_us - slack_us;
+        const double err = target_us() - slack_us;
         const double room = std::sqrt(2 * c_.slew_ppm_per_s * std::fabs(err)) * 0.7;
         const double drift =
             std::copysign(std::min({c_.max_drift_ppm, room, c_.gain_per_s * std::fabs(err)}), err);
@@ -95,8 +136,20 @@ class ClockLock {
     }
 
     double trim_ppm() const { return trim_; }
-    double target_us() const { return c_.target_slack_us; }
-    void set_target_us(double us) { c_.target_slack_us = us; }
+    double target_us() const { return beam_race_.load() ? c_.beam_slack_us : c_.target_slack_us; }
+    // The /tmp/kestrel-screenlock-target-us hook sets whichever target is
+    // live: the beam one while racing, the whole-picture one otherwise.
+    void set_target_us(double us) {
+        if (beam_race_.load()) c_.beam_slack_us = us;
+        else c_.target_slack_us = us;
+    }
+    // Beam racing: the lock follows the first strip's ready times, at
+    // beam_slack_us instead of target_slack_us. The screen calls this when
+    // the mode changes; which event the slack is of is decided by the
+    // ready times the screen feeds it (queue_frame pushes strip-0 times
+    // while racing, whole-picture times otherwise).
+    void set_beam_race(bool on) { beam_race_.store(on); }
+    bool beam_race() const { return beam_race_.load(); }
     // The camera's rate as a trim (what holds the slack), once estimated.
     bool estimated() const { return estimated_; }
     double base_ppm() const { return base_; }
@@ -134,6 +187,7 @@ class ClockLock {
     Config c_;
     double trim_, base_;
     bool have_ = false, estimated_ = false;
+    std::atomic<bool> beam_race_{false};
     double last_t_ = 0, last_slack_ = 0, phase_ = 0, integral_ = 0;
     unsigned updates_ = 0;
     std::deque<Sample> history_;

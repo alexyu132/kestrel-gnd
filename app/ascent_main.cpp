@@ -41,6 +41,8 @@
 #include <cstdio>
 #include <mutex>
 #include <stdexcept>
+#include <pthread.h>
+#include <sched.h>
 #include <thread>
 #include <utility>
 
@@ -255,6 +257,9 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
             void request_flush() override {screen->request_flush();decoded_pts=0;}
         };
         auto receiver = platform::make_software_receiver(o.platform, codec, &stop);
+        // Beam racing (saved setting; /tmp/kestrel-beamrace overrides it
+        // while present, display/ar9311_screen.cpp).
+        receiver.screen->set_beam_race(settings.get(display::setting::beam_race) != 0);
         auto preview_sink=std::make_shared<PreviewSink>(thumbnails,receiver.screen);
         auto source_decoder=std::make_shared<hal::SourceDecoder>([&] {
             return platform::make_software_decoder(o.platform,codec,preview_sink,&stop);
@@ -307,8 +312,23 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
                     display.join();
             }
         } workers{stop, {}, {}, {}};
+        // Step 0 of the RT ladder (round3/kernel/README.md §2.1): the radio
+        // and screen threads set their own priorities at their entry points
+        // (AR8030_RX 40 in radio/ar8030_link.cpp, AR9311_SCREEN 30 in
+        // display/ar9311_screen.cpp) - setting them from here as well would
+        // race the threads' own calls, and the loser would be silent. The
+        // decoder has no self-setter, so it is raised here; the strips
+        // thread raises itself in its constructor (20). Below the kernel
+        // IRQ threads (50) and the watchdog.
+        auto set_fifo = [](std::thread& t, int prio, const char* tag) {
+            sched_param sp{};
+            sp.sched_priority = prio;
+            if (pthread_setschedparam(t.native_handle(), SCHED_FIFO, &sp) != 0)
+                fprintf(stderr, "sched: %s: keeping SCHED_OTHER\n", tag);
+        };
         workers.display = std::thread([&] { receiver.screen->run(); });
         workers.decoder = std::thread([&] { receiver.decoder->run_frame(); });
+        set_fifo(workers.decoder, 20, "decoder");
         if (o.radio) {
             workers.radio = std::thread([&] {
                 try {
@@ -399,6 +419,13 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
                     throw std::runtime_error("Screen mode or compiled assets unavailable");
                 mode.select(display::AscentMode::from_id(value)); model.quit=mode.restart;
                 return std::string("Testing screen mode");
+            }
+            if(id=="beam_race") {
+                const bool on = value != 0;
+                settings.set(display::setting::beam_race, on ? 1 : 0);
+                settings.flush();
+                receiver.screen->set_beam_race(on);
+                return std::string(on ? "Beam racing on" : "Beam racing off");
             }
             if(id=="format_card") {
                 if(formatting) throw std::runtime_error("Formatting; the receiver restarts when it is done");
@@ -646,6 +673,11 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
                 screen_control.choices=screen_choices;
                 if(screen_control.choices.size()<2) screen_control.reason="Additional modes require compatible firmware, monitor and compiled assets.";
             }
+            auto& beam_control=model.backend.controls["beam_race"];
+            beam_control={}; beam_control.known=true; beam_control.enabled=true;
+            beam_control.value=settings.get(display::setting::beam_race);
+            beam_control.text=beam_control.value ? "ON" : "OFF";
+            beam_control.choices={{0,"OFF"},{1,"ON"}};
 
             const auto exporting=exporter->state();
             model.backend.export_busy=exporting.busy;model.backend.export_percent=exporting.percent;

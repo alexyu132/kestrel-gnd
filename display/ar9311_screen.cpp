@@ -300,6 +300,17 @@ class Ar9311Screen final : public PlaneScreen {
     // until the phase has been clear of the deadline for kClearS seconds.
     static constexpr double kNearUs = 2500;
     static constexpr unsigned kClearS = 10;
+    // Beam racing: show a picture from its first strip, the rest decoded
+    // into the buffer being scanned (see early_safe, below). The gate's
+    // margin: the last strip must be decoded this long before the scan-out
+    // reaches its first row, or the picture waits for the whole one.
+    // 3 ms is ~200 rows at the VR04's 14.81 us/row.
+    static constexpr uint64_t kBeamMarginUs = 3000;
+    std::atomic<bool> beam_race_{false};
+    double row_time_us_ = 0;  // the beam's row time, from the mode (ctor)
+    uint64_t early_boundary_us_ = 0;  // the beam time the gate cleared, for the picture now showing early
+    std::atomic<uint64_t> early_shown_{0}, early_adopted_{0}, early_late_{0}, early_refused_{0};
+    int64_t last_refused_pts_ = -1;  // run thread only: the refused picture, counted once
     std::deque<std::shared_ptr<DecodedUnit>> held_;  // under mutex_
     std::atomic<bool> in_order_{false};
     unsigned in_order_clear_s_ = 0, in_order_s_ = 0;
@@ -373,7 +384,14 @@ class Ar9311Screen final : public PlaneScreen {
         for (auto it = saved_rates_.begin(); it != saved_rates_.end();)
             it = std::llabs(it->second) <= 2500000 ? std::next(it) : saved_rates_.erase(it);
         if (saved_rates_.count("default")) ppm = saved_rates_["default"] / 1000.0;
+        // A fresh lock: the beam-race mode the startup path already applied
+        // (or the menu, before a restart) survives it, or the lock would
+        // silently fall back to the whole-picture target while the screen
+        // still races (set_beam_race early-returns when already on, so
+        // nothing would re-apply it).
+        const bool racing = clock_lock_.beam_race();
         clock_lock_ = display::ClockLock(ppm);
+        clock_lock_.set_beam_race(racing);
         clock_lock_on_ = true;
         ramp_from_ = ramp_to_ = ppm;
         ramp_start_us_ = 0;
@@ -397,6 +415,17 @@ class Ar9311Screen final : public PlaneScreen {
         if (clock_lock_on_) write_trim(ramp_now(now));
         if (!clock_lock_on_ || now < lock_next_us_ || !refresh_us_) return;
         lock_next_us_ = now + 1000000;
+        // Test hook: beam racing without the saved setting (the file's
+        // contents, 0/1, win while it exists; remove it to go back to the
+        // setting). Read here, before the returns below, so it works with
+        // too few ready samples to judge by yet, and before the
+        // screenlock-off check, so racing can be tried with the trim held
+        // where it is.
+        if (FILE *f = std::fopen("/tmp/kestrel-beamrace", "r")) {
+            int v = 0;
+            if (std::fscanf(f, "%d", &v) == 1) set_beam_race(v != 0);
+            std::fclose(f);
+        }
         // Another air unit (told at link-up, before its pictures): the lock
         // aims at its own camera rate, slewing there (a step would be a PCR
         // re-lock, seen as a black screen: six of six on the SteadyDigital).
@@ -447,7 +476,10 @@ class Ar9311Screen final : public PlaneScreen {
             if (std::fabs(x - median) > P / 2) ++lock_late_;
             if (x < kNearUs || x > P - kNearUs) ++near;
         }
-        if (near) {
+        // Beam racing shows newest immediately; holding pictures in order
+        // would show the oldest instead. The lock's own 1:1 gate above
+        // already keeps it off at overspeed.
+        if (near && !beam_race_) {
             in_order_clear_s_ = 0;
             set_in_order(true);
         } else if (in_order_ && ++in_order_clear_s_ >= kClearS) {
@@ -467,10 +499,14 @@ class Ar9311Screen final : public PlaneScreen {
             lock_log_us_ = now + 5000000;
             std::sort(lock_slacks_.begin(), lock_slacks_.end());
             const auto at = [&](double q) { return lock_slacks_[size_t(q * double(lock_slacks_.size() - 1))]; };
-            printf("screen lock: slack min %.0f p01 %.0f p05 %.0f p50 %.0f p95 %.0f us (target %.0f), trim %+.1f ppm, camera %+.1f ppm%s, refresh %.2f us, off-median %u, late flips %u, replaced %u, in order %us (held dropped %u)\n",
+            printf("screen lock: slack min %.0f p01 %.0f p05 %.0f p50 %.0f p95 %.0f us (target %.0f), trim %+.1f ppm, camera %+.1f ppm%s, refresh %.2f us, off-median %u, late flips %u, replaced %u, in order %us (held dropped %u), beam %s shown %llu adopted %llu late %llu refused %llu\n",
                    lock_slacks_.front(), at(0.01), at(0.05), at(0.5), at(0.95), clock_lock_.target_us(), ppm,
                    clock_lock_.base_ppm(), clock_lock_.estimated() ? "" : " (not yet)", P, lock_late_,
-                   lock_missed_vblanks_, lock_replaced_.exchange(0), in_order_s_, held_dropped_.exchange(0));
+                   lock_missed_vblanks_, lock_replaced_.exchange(0), in_order_s_, held_dropped_.exchange(0),
+                   beam_race_ ? "on" : "off", (unsigned long long)early_shown_.exchange(0),
+                   (unsigned long long)early_adopted_.exchange(0),
+                   (unsigned long long)early_late_.exchange(0),
+                   (unsigned long long)early_refused_.exchange(0));
             lock_missed_vblanks_ = 0;
             in_order_s_ = 0;
             lock_slacks_.clear();
@@ -582,6 +618,43 @@ class Ar9311Screen final : public PlaneScreen {
     // for the vblank after next: a whole frame more (measured 15.6-16.6 ms
     // from the commit to the screen, every picture).
     static constexpr uint64_t kLeadUs = 2000;
+    // Beam racing: the vblank a commit made now would land on. A commit
+    // made less than ~0.8 ms before the vblank still lands on it (see
+    // kLeadUs); inside that window it lands on the one after. 0 without
+    // a vblank to go by.
+    uint64_t vblank_for(uint64_t now) const {
+        if (!last_vblank_us_ || now < last_vblank_us_ || now - last_vblank_us_ > 1000000) return 0;
+        uint64_t next = last_vblank_us_ + ((now - last_vblank_us_) / frame_us_ + 1) * frame_us_;
+        if (next - now < 800) next += frame_us_;
+        return next;
+    }
+    // Beam racing: may this early picture go up at the vblank the commit
+    // would land on? Only if its missing part is decoded before the
+    // scan-out reaches it, with the margin to spare (renderer.cpp's
+    // early_safe, same idea, on the VRX Pro). The rows are written top to
+    // bottom and the beam follows them, so the last strip is the binding
+    // one: the beam reaches its first row at V + row * row_time_us_.
+    // Evaluated at commit time, not when the picture arrives: at strip-0
+    // time the last strip has not even been fed yet, so there is no ETA
+    // to judge by.
+    bool early_safe(const DecodedUnit *du, uint64_t now) {
+        if (!row_time_us_ || !du->slices || du->slices->expected < 2 || du->slices->expected > 4) return false;
+        const uint64_t eta = du->bottom_eta_us ? du->bottom_eta_us->load() : 0;
+        if (!eta || eta == ~uint64_t(0)) return false;  // the rest not even fed yet: wait for the whole picture
+        const uint32_t last_row = du->slices->s[du->slices->expected - 1].row;
+        const uint64_t v = vblank_for(now);
+        if (!v) return false;
+        const uint64_t reach = v + uint64_t(double(last_row) * row_time_us_);
+        // Only a passed gate sets the boundary the adopt branch judges the
+        // whole picture by: a refusal for this or another picture would
+        // otherwise overwrite the showing picture's boundary and miscount
+        // early_late_.
+        if (int64_t(eta) + int64_t(kBeamMarginUs) < int64_t(reach)) {
+            early_boundary_us_ = reach;
+            return true;
+        }
+        return false;
+    }
     // When the next commit goes: 0 (now) without a vblank to go by.
     uint64_t ui_deadline(uint64_t now) const {
         if (!last_vblank_us_ || now < last_vblank_us_ || now - last_vblank_us_ > 1000000) return 0;
@@ -621,6 +694,14 @@ class Ar9311Screen final : public PlaneScreen {
             if (!AscentMode{height,hz}.valid() || AscentMode{height,hz}.width()!=width)
                 throw std::invalid_argument("Unsupported Ascent screen mode");
             frame_us_ = hz > 0 ? uint64_t(1000000 / hz) : 16667;
+            // The beam's row time: the active raster's line time, not the
+            // frame period over the height (the blanking lines are not
+            // scanned). 1080p60: Htotal 2200 at 148.5 MHz = 14.81 us/row,
+            // Vtotal 1125; 720p60: Htotal 1650 at 74.25 MHz = 22.22 us/row,
+            // Vtotal 750 (display/ascent_kms_mode.hpp). Another mode: 0,
+            // and the gate refuses every early picture.
+            const int vtotal = height == 1080 ? 1125 : height == 720 ? 750 : 0;
+            row_time_us_ = vtotal ? double(frame_us_) / double(vtotal) : 0;
             fd_ = open(device.c_str(), O_RDWR | O_CLOEXEC);
             if (fd_ < 0)
                 throw std::runtime_error("cannot open " + device);
@@ -777,22 +858,39 @@ class Ar9311Screen final : public PlaneScreen {
             video_stats_.rejected_height = int(frame->height);
             return;
         }
+        // The joiner offers early pictures; the screen takes them only
+        // while beam racing. Whole pictures flow as before either way.
+        if (frame->early && !beam_race_) return;
         {
             std::lock_guard<std::mutex> lock(mutex_);
+            const bool early = frame->early;
             if (latest_ && !latest_taken_ && !in_order_) ++lock_replaced_;
-            if (in_order_) {
+            // An early picture is never held: its whole picture follows in
+            // milliseconds, and holding it would show the oldest instead of
+            // the newest - the opposite of racing.
+            if (in_order_ && !early) {
                 held_.push_back(frame);
                 while (held_.size() > 2) { held_.pop_front(); ++held_dropped_; }
             }
             latest_ = std::move(frame);
             latest_taken_ = false;
-            if (clock_lock_on_ && ready_us_.size() < 1024) ready_us_.push_back(clock_us());
+            // The lock follows the event the deadline is set from: the first
+            // strip while beam racing, the whole picture otherwise.
+            if (clock_lock_on_ && ready_us_.size() < 1024 && early == beam_race_)
+                ready_us_.push_back(clock_us());
         }
         wake_.notify_all();
     }
     void set_source(const std::string &id) override {
         std::lock_guard<std::mutex> lock(mutex_);
         pending_source_ = id;
+    }
+    void set_beam_race(bool on) override {
+        if (on == beam_race_) return;
+        beam_race_ = on;
+        clock_lock_.set_beam_race(on);
+        if (on) set_in_order(false);
+        printf("display: beam racing %s (first strip up, tearing allowed)\n", on ? "on" : "off");
     }
     void request_flush() override {
         std::unique_lock<std::mutex> lock(mutex_);
@@ -871,8 +969,8 @@ class Ar9311Screen final : public PlaneScreen {
         // Commits go 2 ms before the vblank; on two cores shared with the
         // decoder and the HUD's software rendering a normal thread woke past
         // that now and then (a picture a refresh late, the next replacing it).
-        // Below the radio's receive thread (20).
-        SchedulingHelper::set_thread_params_max_realtime("AR9311_SCREEN", 15);
+        // Below the radio's receive thread (40).
+        SchedulingHelper::set_thread_params_max_realtime("AR9311_SCREEN", 30);
         try {
             clock_lock_start();
             Atomic initial;
@@ -927,6 +1025,45 @@ class Ar9311Screen final : public PlaneScreen {
                     }
                     // Include the import/commit interval in flush ownership.
                     video_active_ = bool(frame) || bool(showing.frame);
+                }
+                // Beam racing: the early picture goes up only if its missing
+                // part is decoded before the scan-out reaches it (early_safe).
+                // Otherwise wait for the whole picture, as before - no blank,
+                // no spin (the wait below is explicit: without it the loop
+                // would re-evaluate the gate in a tight loop until the whole
+                // picture arrives).
+                if (frame && frame->early && beam_race_ && !early_safe(frame.get(), clock_us())) {
+                    if (frame->pts != uint64_t(last_refused_pts_)) {
+                        last_refused_pts_ = int64_t(frame->pts);
+                        ++early_refused_;
+                    }
+                    frame.reset();
+                    std::unique_lock<std::mutex> lock(mutex_);
+                    wake_.wait_for(lock, std::chrono::milliseconds(2));
+                    continue;
+                }
+                if (frame && frame->early) ++early_shown_;
+                // The whole of a picture shown early: it is on screen already
+                // (the decoder finished it in the buffer being scanned), so
+                // it is not flipped again. Committing it as well would hold
+                // this loop until the next vblank and make the next picture's
+                // early unit miss its deadline - one commit per vblank, two
+                // commits per picture, every other picture a frame late. It
+                // takes the early one's place, and the statistics follow the
+                // early flip (which is the latency this picture actually had).
+                if (frame && !frame->early && showing.frame && showing.frame->early &&
+                    frame->pts == showing.frame->pts) {
+                    ++early_adopted_;
+                    if (frame->dec_end_ts > early_boundary_us_) ++early_late_;
+                    showing.frame = frame;
+                    // A UI update claimed above rides the next commit instead:
+                    // its buffer goes back to Ready, not Pending.
+                    if (next_ui != active_ui && next_ui >= 0) {
+                        std::lock_guard<std::mutex> lock(mutex_);
+                        slots_[next_ui] = Slot::Ready;
+                        next_ui = active_ui;
+                    }
+                    continue;
                 }
                 const bool video_changed = frame != showing.frame;
                 if (video_changed && frame)

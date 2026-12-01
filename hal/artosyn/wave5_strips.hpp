@@ -131,6 +131,10 @@ private:
         unsigned queued = 0;          // strips whose decoder has it now
         unsigned got = 0;             // strips written
         bool given_up = false;        // never to be shown (a strip lost or too late)
+        bool early_sent = false;      // its first strip already offered to the screen
+        // When the rest of the picture should be decoded (CLOCK_MONOTONIC
+        // us, UINT64_MAX = unknown): the screen's beam gate reads it.
+        std::shared_ptr<std::atomic<uint64_t>> bottom_eta;
         timing_stats t[kMax]{};
         uint64_t done_us[kMax] = {};
     };
@@ -155,6 +159,7 @@ private:
     void service(int k);
     void captured(int k, unsigned index, int64_t pic, bool error);
     void finish(Slot& s);
+    void emit_early(Slot& s, uint64_t now);
     void retire_before(int64_t pic);
     int slot_for(int64_t pic, int k);
     bool slot_free(const Slot& s) const { return s.pic < 0 && !s.queued && s.owner && s.owner.use_count() == 1; }
@@ -190,6 +195,10 @@ private:
     int64_t newest_ = -1;          // the newest picture shown
     std::atomic<uint64_t> last_frame_us_{0};
     unsigned long joined_ = 0, incomplete_ = 0, waits_ = 0, decodes_ = 0, errors_ = 0;
+    // The stagger between the first and last strip's decode, for the next
+    // picture's early ETA (an EWMA over finished pictures).
+    uint64_t span_ewma_us_ = 0;
+    unsigned span_samples_ = 0;
     // This thread's loops in 5 s, and what woke each: a packet, or decoder k
     // (its poll events, ORed): a busy loop shows as loops far above ~2 per strip.
     unsigned long loops_ = 0, woke_[kMax + 1] = {};

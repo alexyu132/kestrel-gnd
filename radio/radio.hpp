@@ -80,7 +80,12 @@ enum CamField { CAM_EV = 1, CAM_SAT, CAM_CONTRAST, CAM_SHARPNESS,
                 CAM_MAX_EXP_US,
                 // Ours: the strips a picture is encoded in (1: whole
                 // pictures), sky cmd 0x44 - a kestrel-air that says strips=N/M.
-                CAM_STRIPS };
+                CAM_STRIPS,
+                // Ours: the genlock phase error, us, sky cmd 0x45 - a
+                // kestrel-air that says genlock=1. Sent at most once a
+                // second from the display's ClockLock update, never from a
+                // menu; see DESIGN.md section 3.
+                CAM_GENLOCK };
 
 // RF controls on our own radio: rf_control(field, value).
 enum RfField { RF_TX_POWER = 1, RF_MCS, RF_LNA, RF_BW, RF_CHAN, RF_HOP,

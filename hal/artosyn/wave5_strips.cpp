@@ -8,6 +8,7 @@
 #include <linux/videodev2.h>
 #include <poll.h>
 #include <pthread.h>
+#include <sched.h>
 #include <sys/eventfd.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
@@ -110,6 +111,14 @@ Wave5Strips::Wave5Strips(VideoCodec codec, std::string device, std::shared_ptr<F
     : codec_(codec), device_(std::move(device)), out_(std::move(out)), main_(std::move(main)) {
     wake_fd_ = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
     thread_ = std::thread([this] { run(); });
+    // The strips thread only feeds the hardware decoders and joins
+    // their output; it still wants to run ahead of SCHED_OTHER load
+    // (DVR, UI) so a decoded strip is not left waiting for a timeslice.
+    // Below the screen thread (FIFO 30, ascent_main.cpp).
+    sched_param sp{};
+    sp.sched_priority = 20;
+    if (pthread_setschedparam(thread_.native_handle(), SCHED_FIFO, &sp) != 0)
+        fprintf(stderr, "sched: strips: keeping SCHED_OTHER\n");
 }
 
 Wave5Strips::~Wave5Strips() {
@@ -636,6 +645,8 @@ int Wave5Strips::slot_for(int64_t pic, int k) {
         Slot& s = slot_[i];
         s.pic = pic;
         s.got = 0;
+        s.early_sent = false;
+        s.bottom_eta.reset();
         // Too late to be shown (a newer picture is): decoded all the same,
         // the decoder needs it for the strips after it.
         s.given_up = pic <= newest_;
@@ -688,6 +699,11 @@ bool Wave5Strips::exact_feed(int k) {
         teardown(false);
         return false;
     }
+    // The last strip is in its decoder: the rest should be decoded about
+    // one strip's decode from now (log_stats measures it every 5 s; ~3.6 ms
+    // on the SteadyDigital, unmeasured on the VR04 - change the constant
+    // if the log reads far from it).
+    if (k == n_ - 1 && slot_[s].bottom_eta) slot_[s].bottom_eta->store(get_time_us() + 3600);
     slot_[s].queued |= 1u << k;
     if (ltrace::on()) {
         ltrace::rec(ltrace::kStripIn, p.timing.decode_start_us, (uint32_t)p.pts,
@@ -767,11 +783,106 @@ void Wave5Strips::captured(int k, unsigned index, int64_t pic, bool error) {
         s.t[k] = d.timing;
         s.done_us[k] = now;
     }
+    // Beam racing: strip 0 in, the picture's top already written - show it
+    // now (see emit_early), the rest following into the same buffer. Only
+    // where there is a rest to race: at one strip the first strip IS the
+    // whole picture, and an early unit for it would only be refused by the
+    // gate (expected < 2) and hold the whole picture a refresh late.
+    if (!error && k == 0 && n_ > 1 && !s.given_up && !s.early_sent) emit_early(s, now);
     if (!s.given_up && s.got == (1u << n_) - 1) {
+        // The stagger between the first and last strip's decode, for the
+        // next picture's early ETA. Not sampled when strip 0 finished last
+        // (out of order): that sample would be 0 and poison the average.
+        if (k != 0 && s.done_us[0] && now >= s.done_us[0]) {
+            const uint64_t span = now - s.done_us[0];
+            span_ewma_us_ = span_samples_ ? (span_ewma_us_ * 3 + span) / 4 : span;
+            ++span_samples_;
+        }
+        if (s.bottom_eta) s.bottom_eta->store(now);
         finish(s);
         return;
     }
     if (s.given_up && !s.queued) s.pic = -1;
+}
+
+// Strip 0 of a picture is decoded; the picture's top is already written
+// into its buffer, the rest on its way into the same buffer. Offer it to
+// the screen now (DecodedUnit::early): the screen shows it only while beam
+// racing, and only where the scan-out reaches the missing part after the
+// rest is decoded (bottom_eta_us, kept current above and in exact_feed).
+// The whole picture follows as usual, same pts, and takes the early one's
+// place without another flip. Only strip 0 calls this: later strips update
+// bottom_eta, and the last one finishes the picture. This does not touch
+// newest_, clean_, joined_ or retire_before(): the picture is not finished.
+void Wave5Strips::emit_early(Slot& s, uint64_t now) {
+    const StripLayout& l = layout_;
+    auto du = std::make_shared<DecodedUnit>();
+    const timing_stats& top = s.t[0];
+    // Only strip 0 is in: the rest's timing is the previous picture's in
+    // this slot (slot_for resets neither t[] nor done_us[]), so neither the
+    // keyframe flag nor the later strips' slice times may be read from it.
+    // The early unit takes strip 0's own flag; the whole picture below
+    // still takes the AND over all its strips.
+    const bool key = top.is_keyframe;
+    s.bottom_eta = std::make_shared<std::atomic<uint64_t>>(~uint64_t(0));
+    // Until a few pictures have been seen there is no stagger to go by:
+    // the screen waits for the whole picture, as before.
+    if (span_samples_) s.bottom_eta->store(now + span_ewma_us_);
+    du->pts = (uint64_t)s.pic;
+    du->width = l.w;
+    du->height = l.h;
+    du->recv_ts = top.recv_start_us;
+    du->dec_start_ts = top.decode_start_us;
+    du->dec_end_ts = now;
+    du->tx_encode_delay_us = top.tx_encode_delay_us;
+    du->tx_processing_delay_us = top.tx_processing_delay_us;
+    // A keyframe where strip 0 is one, and the first whole picture after
+    // a start too - as finish() below, but clean_ is left for finish() to set.
+    du->is_keyframe = key || !clean_;
+    du->early = true;
+    du->bottom_eta_us = s.bottom_eta;
+    du->has_prime_fd = true;
+    du->prime_fd = s.fd;
+    du->drm_pixel_format = DRM_FORMAT_YUV420;
+    du->pitches[0] = l.w;
+    du->pitches[1] = du->pitches[2] = l.w / 2;
+    for (int i = 0; i < 3; i++) {
+        du->offsets[i] = l.plane[i];
+        du->data[i] = s.map + l.plane[i];
+    }
+    du->linesize[0] = (int)l.w;
+    du->linesize[1] = du->linesize[2] = (int)(l.w / 2);
+    du->frame_ref = s.owner;
+    du->buf_epoch = epoch_;
+    const SliceTimes* t0 = top.slices.get();
+    if (t0 && t0->frame_cap_us && t0->height) {
+        auto st = std::make_shared<SliceTimes>();
+        st->height = l.h;
+        st->frame_cap_us = t0->frame_cap_us;
+        st->readout_us = t0->readout_us;
+        st->exposure_us = t0->exposure_us;
+        st->key = key;
+        st->pts = s.pic;
+        st->expected = n_;
+        for (int k = 0; k < n_; k++) {
+            const uint32_t y = k ? l.origin[k] + (uint32_t)ov_ : 0;
+            const SliceTimes* t = s.t[k].slices.get();
+            SliceTimes::Slice& sl = st->s[k];
+            sl.row = y;
+            sl.cap_us = t0->frame_cap_us + (l.h ? (uint64_t)y * t0->readout_us / l.h : 0);
+            if (k == 0 && t && t->n.load() > 0) {
+                sl.out_us = t->s[0].out_us;
+                sl.here_us = t->s[0].here_us;
+                sl.in_us.store(t->s[0].in_us.load());
+            }
+            sl.done_us.store(k == 0 ? s.done_us[k] : 0);  // the rest is not decoded yet
+        }
+        st->n.store(1);  // only the first strip is in; the rows are the layout's, for the gate to judge by
+        st->complete.store(false);
+        du->slices = st;
+    }
+    s.early_sent = true;
+    out_->queue_frame(std::move(du));
 }
 
 // Pictures older than a shown one that will not be: given up, their
