@@ -235,8 +235,12 @@ class Ar8030Link : public radio::Link, private radio::VideoOut::Source {
         std::atomic<int>  max_kbps;   // ar8030_max_kbps: the video bitrate cap sent at link-up, 0 = none
         std::atomic<int>  max_exp_us; // ar8030_max_exp_us: the exposure cap, sent when its info says maxexp=1
         std::atomic<int>  strips;     // ar8030_strips: asked of an air unit whose info says strips=N/M (1: none)
+        std::atomic<int>  early_strip_frac; // ar8030_early_strip_frac: per mille, sent when its info says earlyfrac=1
         // Its info's strips=N/M, and run= (new at each kestrel-air start).
         std::atomic<int> air_strips_now_{0}, air_strips_max_{0};   // written by the info, read by apply()
+        // Its info said earlyfrac=1: a bool of its own, because no bit is free
+        // in the 16-bit info space (0x01..0x8000 are all taken).
+        std::atomic<bool> air_takes_early_frac_{false};   // written by the info, read by apply()
         uint64_t strips_asked_ms_ = 0;
         std::string air_run_;
         int strips_wanted() const {

@@ -23,6 +23,12 @@ inline constexpr Setting<int> ar8030_max_exp_us{"ar8030_max_exp_us", 4000};
 // 3 and 4 are faster (32.4, 31.2) but each join is one more place the strips
 // meet and each strip has fewer bits for its detail.
 inline constexpr Setting<int> ar8030_strips{"ar8030_strips", 2};
+// VIDEO > Early Strip: how far into each strip a kestrel-air that says
+// earlyfrac=1 starts its encoder on it, per mille (0: off, else 550..850).
+// 650 is today's behaviour (KA_EARLY_STRIP_FRAC's default); 55-60% is
+// bench only - below 57.5% the encoder can catch the camera mid-strip and
+// read rows not written yet, a torn picture.
+inline constexpr Setting<int> ar8030_early_strip_frac{"ar8030_early_strip_frac", 650};
 inline constexpr Setting<int> ar8030_max_bw_mhz{"ar8030_max_bw_mhz", 40};
 inline constexpr Setting<int> ar8030_max_mcs{"ar8030_max_mcs", -1};
 inline constexpr Setting<int> ar8030_steady{"ar8030_steady", 0};

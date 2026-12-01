@@ -89,6 +89,9 @@ enum Cmd : uint8_t {
                                    // that says maxexp=1 in its info
     CMD_KA_STRIPS         = 0x44,  // u8: strips a picture is encoded in (1: whole) - kestrel-air that says
                                    // strips=N/M in its info
+    CMD_KA_EARLY_STRIP_FRAC = 0x46, // u32 per mille: how far into each strip the encoder starts on it
+                                   // (0: off, else 550..850) - kestrel-air that says earlyfrac=1
+                                   // in its info; a change recreates the encoder channel
     CMD_KA_GENLOCK        = 0x45,  // s32 LE us: genlock phase error, + = the air camera's frame starts
                                    // late relative to the ground panel's vblank - kestrel-air that says
                                    // genlock=1 in its info; sent at most once a second

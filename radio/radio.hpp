@@ -85,7 +85,13 @@ enum CamField { CAM_EV = 1, CAM_SAT, CAM_CONTRAST, CAM_SHARPNESS,
                 // kestrel-air that says genlock=1. Sent at most once a
                 // second from the display's ClockLock update, never from a
                 // menu; see DESIGN.md section 3.
-                CAM_GENLOCK };
+                CAM_GENLOCK,
+                // Ours: how far into each strip the air unit's encoder
+                // starts on it, per mille (0: off, else 550..850), sky cmd
+                // 0x46 - a kestrel-air that says earlyfrac=1. Sent when
+                // asked (VIDEO > Early Strip) and when its info first says
+                // it takes it; a change recreates the encoder channel.
+                CAM_EARLY_STRIP_FRAC };
 
 // RF controls on our own radio: rf_control(field, value).
 enum RfField { RF_TX_POWER = 1, RF_MCS, RF_LNA, RF_BW, RF_CHAN, RF_HOP,
@@ -104,6 +110,7 @@ struct State {
     int max_kbps = 0;
     int max_exp_us = 0;
     int strips = 1;                // strips asked of the air unit (1: whole pictures)
+    int early_strip_frac = 650;    // per mille (0: off, else 550..850)
     int max_bw_mhz = 0;
     int steady = 0;
     bool chan_auto = false;        // channel adaptation on
@@ -119,7 +126,7 @@ struct State {
 inline bool operator==(const State& a, const State& b) {
     return a.radio_fw == b.radio_fw && a.link_profile == b.link_profile && a.tx_power_mw == b.tx_power_mw &&
            a.tx_power_want_mw == b.tx_power_want_mw && a.max_mcs == b.max_mcs &&
-           a.frame_mode == b.frame_mode && a.max_kbps == b.max_kbps && a.max_exp_us == b.max_exp_us && a.strips == b.strips && a.max_bw_mhz == b.max_bw_mhz &&
+           a.frame_mode == b.frame_mode && a.max_kbps == b.max_kbps && a.max_exp_us == b.max_exp_us && a.strips == b.strips && a.early_strip_frac == b.early_strip_frac && a.max_bw_mhz == b.max_bw_mhz &&
            a.steady == b.steady && a.chan_auto == b.chan_auto && a.chan_hop == b.chan_hop &&
            a.bind_state == b.bind_state && a.bind_secs_left == b.bind_secs_left && a.bind_peer == b.bind_peer &&
            a.commands_taken == b.commands_taken && a.resend_known == b.resend_known;
@@ -137,6 +144,7 @@ struct RfControl { int field; int value; int fixed_mhz; };   // RfField; fixed_m
 struct MaxBitrate { int kbps; };
 struct MaxExposure { int us; };        // 0: no cap
 struct Strips { int n; };              // 1: whole pictures, 2-4 strips
+struct EarlyStripFrac { int frac; };    // per mille (0: off, else 550..850)
 struct MaxBandwidth { int mhz; };      // 0: no cap
 struct Firmware { int firmware; };
 struct LinkProfile { int profile; };   // 0 low latency, 1 balanced, 2 quality
@@ -153,7 +161,7 @@ using Command = std::variant<cmd::AirLogs, cmd::CameraSetting, cmd::RfControl,
                              cmd::MaxBitrate, cmd::MaxBandwidth, cmd::Firmware, cmd::FrameMode,
                              cmd::MaxMcs, cmd::Steady, cmd::ChannelHop, cmd::VideoMode, cmd::Bind,
                              cmd::RegionChanged, cmd::ScanScreen, cmd::MaxExposure, cmd::Strips,
-                             cmd::LinkProfile>;
+                             cmd::LinkProfile, cmd::EarlyStripFrac>;
 
 // A command as the radio's queue holds it: numbered in the order it was
 // asked (from 1; 0 is no command).
@@ -185,6 +193,11 @@ inline void normalize(Command& c) {
         a->on = a->on ? 1 : 0;
     } else if (auto* a = std::get_if<cmd::ChannelHop>(&c)) {
         a->hop = a->hop ? 1 : 0;
+    } else if (auto* a = std::get_if<cmd::EarlyStripFrac>(&c)) {
+        // The clamp mirrors the air side's (kestrel-air video_set_early_strip_frac):
+        // 0 is off, else 550..850 per mille.
+        const int f = a->frac;
+        a->frac = f <= 0 ? 0 : f < 550 ? 550 : f > 850 ? 850 : f;
     }
 }
 

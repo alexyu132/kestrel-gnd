@@ -227,6 +227,7 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
         ar8030_load_policy(o.link, settings, bsp::board().radio.default_max_bw_mhz);
         // Asked of an air unit that has them (the P1's); and its exposure cap.
         o.link.strips=settings.get(radio::setting::ar8030_strips);
+        o.link.early_strip_frac=settings.get(radio::setting::ar8030_early_strip_frac);
         o.link.max_exp_us=settings.get(radio::setting::ar8030_max_exp_us);
         o.link.tx_power_mw=o.link.tx_power_want_mw=settings.get(radio::setting::tx_power_mw);
         radio::Model radio_model(settings);

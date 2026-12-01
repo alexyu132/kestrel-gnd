@@ -20,7 +20,7 @@ struct Camera : Fake<air::Camera,air::CameraState> {
     Ticket set(air::CameraField f,int v) override { field=f; return request(v); }
     Ticket set_mode(int v) override { return request(v); }
 };
-struct Encoder : Fake<air::Encoder,air::EncoderState> { Ticket set_max_bitrate(int v) override { return request(v); } Ticket set_max_exposure(int v) override { return request(v); } Ticket set_strips(int v) override { return request(v); } };
+struct Encoder : Fake<air::Encoder,air::EncoderState> { Ticket set_max_bitrate(int v) override { return request(v); } Ticket set_max_exposure(int v) override { return request(v); } Ticket set_strips(int v) override { return request(v); } Ticket set_early_strip_frac(int v) override { return request(v); } };
 struct Air : Fake<air::Radio,air::RadioState> { bool take_resend(air::Resend&) override {return false;} uint64_t resends_dropped() const override {return 0;} Ticket set_tx_power(int v) override { return request(v); } };
 struct Unit : Fake<air::Unit,air::UnitState> {
     Ticket set_standby(bool v) override { return request(v); }
@@ -146,6 +146,22 @@ int main() {
             check(model.rows(now)[2].id=="Max Exposure","Max Exposure follows Max Bitrate without Strips");
             unit.value.features=0; ++unit.revision; controls.update(state,now);
             check(!state.controls.count("Max Exposure"),"Max Exposure goes when maxexp does");
+            // Early Strip: listed only where the air unit takes it live
+            // (its info's earlyfrac=1), after Strips, the fraction by value.
+            check(!state.controls.count("Early Strip"),"Early Strip not listed without earlyfrac=1");
+            unit.value.features=air::kFeatStrips|air::kFeatMaxExp; unit.value.early_frac=true;
+            encoder.value.early_strip_frac=650; ++unit.revision; ++encoder.revision; controls.update(state,now);
+            const auto& frac=state.controls.at("Early Strip");
+            check(frac.enabled && frac.choices.size()==8 && frac.choices[0].label=="OFF" && frac.choices[3].value==650 && frac.choices[7].label=="85%",
+                  "Early Strip offers OFF/55-85% where the air unit takes it");
+            const auto rows3=model.rows(now);
+            check(rows3[2].id=="Strips" && rows3[3].id=="Early Strip" && rows3[3].value=="65%" && rows3[4].id=="Max Exposure" && rows3[3].editable,
+                  "Early Strip follows Strips and shows the fraction");
+            controls.apply("Early Strip",750,now);
+            check(encoder.calls==1 && encoder.last==750,"Early Strip asks the encoder for the fraction in per mille");
+            encoder.calls=0; unit.value.early_frac=false; ++unit.revision; controls.update(state,now);
+            check(!state.controls.count("Early Strip"),"Early Strip goes when earlyfrac does");
+            unit.value.features=0; ++unit.revision; controls.update(state,now);
         }
         check(state.controls.at("Max Bitrate").enabled,"P1 bitrate is supported");
         {

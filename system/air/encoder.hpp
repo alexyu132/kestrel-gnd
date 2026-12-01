@@ -12,6 +12,7 @@ struct EncoderState {
     int max_kbps = 0;              // 0: none
     int max_exp_us = 0;            // 0: none
     int strips = 1;                // pictures in strips (1: whole pictures)
+    int early_strip_frac = 650;    // per mille (0: off, else 550..850)
     uint32_t taken = 0;            // the last change carried out (Ticket::seq)
 };
 
@@ -46,6 +47,14 @@ static inline int ar_maxexp_index(int us) {
 static const int kArStripsVals[]     = { 1, 2, 3, 4 };
 static const char* kArStripsLabels[] = { "OFF", "2", "3", "4" };
 static const int kArStripsCount = 4;
+// Early Strip: how far into each strip the air unit's encoder starts on it,
+// as a share of the strip's rows (ar8030_early_strip_frac; OFF: marks at each
+// strip's last row, as before). 65% is today's behaviour; 55-60% is bench
+// only (below 57.5% the encoder can catch the camera mid-strip and read rows
+// not written yet: a torn picture). A change takes effect at the next picture.
+static const int kArEarlyFracVals[]     = { 0, 550, 600, 650, 700, 750, 800, 850 };
+static const char* kArEarlyFracLabels[] = { "OFF", "55%", "60%", "65%", "70%", "75%", "80%", "85%" };
+static const int kArEarlyFracCount = 8;
 // The air unit's feature bit (air::UnitState::features) saying both ends can:
 // its kestrel-air sends strips and this goggle joins them (= the radio's
 // Ar8030Link::kAirFeatStrips).
@@ -63,6 +72,7 @@ public:
     virtual Ticket set_max_bitrate(int kbps) = 0;   // RADIO > Max Bitrate (kestrel-air takes it)
     virtual Ticket set_max_exposure(int us) = 0;    // VIDEO > Max Exposure (a kestrel-air that says maxexp=1)
     virtual Ticket set_strips(int n) = 0;           // VIDEO > Strips (one that says strips=N/M, M > 1)
+    virtual Ticket set_early_strip_frac(int frac) = 0;  // VIDEO > Early Strip (one that says earlyfrac=1)
 };
 
 }  // namespace air

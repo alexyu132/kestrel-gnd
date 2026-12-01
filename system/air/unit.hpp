@@ -93,6 +93,7 @@ struct UnitState {
     uint32_t video_modes = 0;
     bool stock = false;        // the stock air app
     bool max_bw = false;       // takes the goggle's bandwidth cap
+    bool early_frac = false;   // takes VIDEO > Early Strip live (its info's earlyfrac=1)
     bool low_power = false;    // drawing standby power (cmd 0x05 bytes 29-30)
     bool vtx_temp_valid = false;
     float vtx_cpu_c = 0;       // its SoC, cmd 0x05 byte 1

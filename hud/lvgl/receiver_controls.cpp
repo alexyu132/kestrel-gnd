@@ -116,6 +116,9 @@ void ReceiverControls::update(BackendState& state, uint64_t now) {
     // Strips: only where both ends can (the feature bit), not listed otherwise.
     if(linked && (u.features & air::kFeatStrips))
         choice("Strips",e.strips,true,true,table(air::kArStripsVals,air::kArStripsLabels,air::kArStripsCount));
+    // Early Strip: only where the air unit takes it live (its info's earlyfrac=1).
+    if(linked && u.early_frac)
+        choice("Early Strip",e.early_strip_frac,true,true,table(air::kArEarlyFracVals,air::kArEarlyFracLabels,air::kArEarlyFracCount));
     // Max Exposure: only where the air unit takes it live (its info's maxexp=1).
     if(linked && (u.features & air::kFeatMaxExp))
         choice("Max Exposure",e.max_exp_us,true,true,table(air::kArMaxExpVals,air::kArMaxExpLabels,air::kArMaxExpCount));
@@ -175,6 +178,7 @@ std::string ReceiverControls::apply(const std::string& id,int value,uint64_t now
     if(id=="bind") {ground_.bind();return "Binding requested";}
     if(id=="Max Bitrate") encoder_.set_max_bitrate(value);
     else if(id=="Strips") encoder_.set_strips(value);
+    else if(id=="Early Strip") encoder_.set_early_strip_frac(value);
     else if(id=="Max Exposure") encoder_.set_max_exposure(value);
     else if(id=="Video Mode") camera_.set_mode(value);
     else if(id=="power" || id=="power_mode") {

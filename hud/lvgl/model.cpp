@@ -145,14 +145,21 @@ std::vector<MenuRow> Model::rows(uint64_t now) const {
             if (scene || strcmp(name, "Scene"))
                 result.push_back(unavailable(name, name, "Changes the air unit's camera."));
         // After Max Bitrate, each only where it can be had (receiver_controls
-        // lists it then): Strips where both ends can, Max Exposure where the
-        // air unit takes it live - as the VRX Pro's menu has them.
+        // lists it then): Strips where both ends can, Early Strip where the
+        // air unit takes it live, Max Exposure where the air unit takes it
+        // live - as the VRX Pro's menu has them.
         int at = 2;
         if (backend.controls.count("Strips"))
             result.insert(result.begin() + at++, unavailable("Strips", "Strips",
                 "Each picture sent as strips of rows, the top one out of the air unit's encoder sooner: "
                 "lower latency. More strips: lower still, but less detail in each and more joins where "
                 "they meet. OFF: whole pictures."));
+        if (backend.controls.count("Early Strip"))
+            result.insert(result.begin() + at++, unavailable("Early Strip", "Early Strip",
+                "How far into each strip the air unit's encoder starts on it, as a share of the strip's "
+                "rows: sooner is less latency, too soon and the encoder reads rows the camera has not "
+                "written yet (a torn picture). 65% is today's behaviour; 55-60% is bench only. Takes "
+                "effect at the next picture. Needs VIDEO > Strips at 2 or more."));
         if (backend.controls.count("Max Exposure"))
             result.insert(result.begin() + at, unavailable("Max Exposure", "Max Exposure",
                 "Longest exposure the camera's auto exposure may use. Shorter: less motion blur and a "

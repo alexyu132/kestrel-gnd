@@ -24,7 +24,8 @@ Ar8030Link::Ar8030Link(radio::Model& model, const Ar8030Config& cfg,
       tx_power_mw(cfg.tx_power_mw), tx_power_want_mw(cfg.tx_power_want_mw),
       air_floor_us(cfg.air_floor_us), skip_handshake(cfg.skip_handshake),
       standby_mode(cfg.standby_mode), prj_rf_bw(cfg.prj_rf_bw), prj_rf_pwr_mw(cfg.prj_rf_pwr_mw),
-      air_bw(cfg.air_bw), max_kbps(cfg.max_kbps), max_exp_us(cfg.max_exp_us), strips(cfg.strips), air_logs(cfg.air_logs),
+      air_bw(cfg.air_bw), max_kbps(cfg.max_kbps), max_exp_us(cfg.max_exp_us), strips(cfg.strips),
+      early_strip_frac(cfg.early_strip_frac), air_logs(cfg.air_logs),
       stream_decode(cfg.stream_decode), max_bw_mhz(cfg.max_bw_mhz), max_mcs(cfg.max_mcs),
       steady(cfg.steady), radio_fw(cfg.radio_fw), link_profile(cfg.link_profile), frame_mode(cfg.frame_mode),
       replay_stock_rf(cfg.replay_stock_rf), msp_bb_port(cfg.msp_bb_port),
@@ -66,7 +67,7 @@ Ar8030Link::~Ar8030Link() { disconnect_bb(); }
 // loads with restarts it here.
 void Ar8030Link::apply(const radio::Command& c) {
     using namespace radio;
-    static_assert(std::variant_size_v<Command> == 17, "a new command: carry it out here (and save it in Model::save if it is a setting)");
+    static_assert(std::variant_size_v<Command> == 18, "a new command: carry it out here (and save it in Model::save if it is a setting)");
     if (const auto* a = std::get_if<cmd::AirLogs>(&c)) {
         air_logs = a->on;
         request_setting(CAM_AIR_LOGS, a->on);
@@ -91,6 +92,13 @@ void Ar8030Link::apply(const radio::Command& c) {
         // says otherwise.
         strips = a->n;
         if (air_strips_max_ > 1) request_setting(CAM_STRIPS, strips_wanted());
+    } else if (const auto* a = std::get_if<cmd::EarlyStripFrac>(&c)) {
+        // Asked now of an air unit that takes it live (the switch below
+        // keeps it otherwise); the saved value is sent again when its
+        // info first says it takes it, and when its kestrel-air starts
+        // again.
+        early_strip_frac = a->frac;
+        request_setting(CAM_EARLY_STRIP_FRAC, a->frac);
     } else if (const auto* a = std::get_if<cmd::MaxBandwidth>(&c)) {
         // Open8030 here takes it live (SET 22), 5 to 40 MHz. Stock: the
         // goggle's radio config caps the width (bb_only.sh picks it from the
@@ -157,6 +165,7 @@ radio::State Ar8030Link::held() const {
     s.max_kbps = max_kbps;
     s.max_exp_us = max_exp_us;
     s.strips = strips;
+    s.early_strip_frac = early_strip_frac;
     s.max_bw_mhz = max_bw_mhz;
     s.steady = steady;
     s.chan_auto = chan_auto;

@@ -788,6 +788,7 @@ void Ar8030Link::apply_pending_settings() {
             case CAM_AIR_LOGS:  cmd = sky::CMD_KA_LOGS;        name = "air flight logs"; break;
             case CAM_MAX_EXP_US: cmd = sky::CMD_KA_MAX_EXP;    name = "exposure cap us"; break;
             case CAM_STRIPS:    cmd = sky::CMD_KA_STRIPS;      name = "strips a picture"; break;
+            case CAM_EARLY_STRIP_FRAC: cmd = sky::CMD_KA_EARLY_STRIP_FRAC; name = "early strip frac per mille"; break;
             case CAM_GENLOCK:   cmd = sky::CMD_KA_GENLOCK;     name = "genlock phase error us"; break;
             case CAM_WORK_LIST: cmd = sky::CMD_SET_WORK_CHAN_LIST; name = "work channels"; break;
             case CAM_HOP_ON:    cmd = sky::CMD_SET_BB_FREQ;    name = "own hopping on, from kHz"; break;
@@ -811,6 +812,13 @@ void Ar8030Link::apply_pending_settings() {
         }
         // Strips likewise (strips=N/M): its info asks again while it differs.
         if (item.first == CAM_STRIPS && air_strips_max_ < 2) continue;
+        // Early Strip likewise (earlyfrac=1): only to an air unit whose info
+        // says it takes it. The value is per mille, sent as the default u32
+        // payload below (the air reads it signed, LE).
+        if (item.first == CAM_EARLY_STRIP_FRAC && !air_takes_early_frac_) {
+            printf("ar8030: %s = %d kept for an air unit that takes it\n", name, item.second);
+            continue;
+        }
         // Genlock likewise (genlock=1): only to an air unit whose info says
         // it takes it. The value is the phase error in us, s32, sent as the
         // default u32 payload below (the air reads it signed, LE).
@@ -1016,6 +1024,20 @@ void Ar8030Link::note_air_info(const uint8_t *pl, size_t n) {
             check_air_modes();
         }
     }
+    // Early Strip (earlyfrac=1): no free bit is left in the 16-bit info
+    // space (0x01..0x8000 are all taken), so it is a bool of its own, not a
+    // feature bit. The saved value is sent when its info first says it
+    // takes it; the menu row is gated on it (UnitState.early_frac).
+    {
+        bool ef = false;
+        for (const auto &e : kv)
+            if (e.first == "earlyfrac" && e.second == "1") ef = true;
+        if (ef != air_takes_early_frac_) {
+            air_takes_early_frac_ = ef;
+            model_.update_unit([&](air::UnitState &a) { a.early_frac = ef; });
+            if (ef) request_setting(CAM_EARLY_STRIP_FRAC, early_strip_frac.load());
+        }
+    }
     // The camera settings it applies, where it lists them (cam_ctrl=: the P1
     // fewer than all, the Lites all with Lock current; cam= from an older
     // kestrel-air): the VIDEO tab greys the rest.
@@ -1043,6 +1065,7 @@ void Ar8030Link::note_air_info(const uint8_t *pl, size_t n) {
             if (!air_run_.empty() && it->second != air_run_) {
                 printf("ar8030: the air unit's kestrel-air started again - its settings sent again\n");
                 if (air_info_feat_ & kAirFeatMaxExp) request_setting(CAM_MAX_EXP_US, max_exp_us.load());
+                if (air_takes_early_frac_) request_setting(CAM_EARLY_STRIP_FRAC, early_strip_frac.load());
             }
             air_run_ = it->second;
         } else { ++it; continue; }
