@@ -105,6 +105,9 @@ struct BackendState : ReceiverState {
     bool export_busy=false;
     int export_percent=0;
     std::string export_file,export_message;
+    // The actions menu's Combine row is only for strip-tracks files: the
+    // recording the menu is open on is one, as the main loop reports.
+    bool gallery_action_strip_tracks=false;
     bool playback_busy=false,playback_paused=false,playback_seeking=false;
     uint64_t playback_position_us=0,playback_duration_us=0;
     std::string playback_error,playback_telemetry_error;

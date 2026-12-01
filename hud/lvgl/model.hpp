@@ -45,7 +45,9 @@ struct MenuRow {
 
 // Graphics-independent menu state. Rows follow the VRX Pro UI; unsupported
 // controls remain disabled until the platform provides a working backend.
-enum class RecordingAction { Export, Delete };
+// The actions rows, in order: Export, Combine (strip-tracks files only),
+// Delete. The view renders them by this order, so the values are row indices.
+enum class RecordingAction { Export, Combine, Delete };
 
 class Model {
 public:
@@ -59,6 +61,10 @@ public:
     RecordingAction gallery_action = RecordingAction::Export;
     bool recording_export_available() const {
         const auto i = backend.controls.find("recording_export");
+        return i != backend.controls.end() && i->second.known && i->second.enabled;
+    }
+    bool recording_combine_available() const {
+        const auto i = backend.controls.find("recording_combine");
         return i != backend.controls.end() && i->second.known && i->second.enabled;
     }
     std::string gallery_delete_name;

@@ -627,21 +627,24 @@ void View::draw_gallery(lv_layer_t* layer) {
     }
     if(!model_.gallery_action_name.empty() && model_.gallery_delete_name.empty()) {
         rect(layer,0,0,width_,height_,theme.ground,.65f);
-        rect(layer,int(390*u),int(300*u),int(1140*u),int(480*u),theme.ground,1);
-        rect(layer,int(390*u),int(300*u),int(1140*u),int(480*u),theme.accent,1,2);
+        const bool combine=model_.backend.gallery_action_strip_tracks;
+        const int rows=combine?3:2;
+        rect(layer,int(390*u),int(300*u),int(1140*u),int((combine?575:480)*u),theme.ground,1);
+        rect(layer,int(390*u),int(300*u),int(1140*u),int((combine?575:480)*u),theme.accent,1,2);
         label("RECORDING ACTIONS",440,365,32,theme.text);
         const auto& name=model_.gallery_action_name;
         label(name.size()>70?name.substr(0,32)+"..."+name.substr(name.size()-32):name,440,420,24,theme.text);
-        for(int i=0;i<2;++i) {
+        for(int i=0;i<rows;++i) {
             const bool chosen=i==int(model_.gallery_action);
-            const bool available=i || model_.recording_export_available();
+            const bool available=i==2 || (i==0 ? model_.recording_export_available()
+                                               : model_.recording_combine_available());
             const int y=455+i*95;
             rect(layer,int(440*u),int(y*u),int(1040*u),int(80*u),chosen?theme.accent:theme.quiet,1,chosen?3:1);
-            label(i?"DELETE":"EXPORT WITH HUD",470,y+52,28,available?theme.text:theme.quiet);
+            label(i==0?"EXPORT WITH HUD":i==1?"COMBINE STRIPS":"DELETE",470,y+52,28,available?theme.text:theme.quiet);
             if(!available)label("UNAVAILABLE",1180,y+50,20,theme.quiet);
         }
-        if(!model_.feedback.empty())label(model_.feedback,440,695,20,theme.quiet);
-        label("ARROWS  Select     OK  Choose     BACK / REC  Close",440,750,20,theme.text);
+        if(!model_.feedback.empty())label(model_.feedback,440,combine?790:695,20,theme.quiet);
+        label("ARROWS  Select     OK  Choose     BACK / REC  Close",440,combine?845:750,20,theme.text);
     }
     if(!model_.gallery_delete_name.empty()) {
         rect(layer,0,0,width_,height_,theme.ground,.65f);

@@ -820,6 +820,9 @@ class Ar8030Link : public radio::Link, private radio::VideoOut::Source {
         // its version message has arrived (every few seconds after link-up).
         bool    air_is_kestrel() const { return air_kestrel_; }
         uint8_t air_features() const { return air_feat_; }
+        // Whether the link is up right now (BB_GET_STATUS): the combine
+        // refuses while it is, since it suspends the live decoder for minutes.
+        bool link_up() { return current_link_state() == 2; }
         // Set by the OSD when the scan screen opens, so we poll faster while
         // the user is looking at it (matching the old RPC client's cadence).
         std::atomic<bool> scan_active{false};

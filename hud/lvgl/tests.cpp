@@ -237,6 +237,43 @@ int main(int argc, char** argv) {
             gc.set_scene(SceneMode::GalleryPlayback);gc.key(Key::Record);
             check(gallery.gallery_action_name.empty() && gallery.gallery_delete_name.empty(),"Scene changes dismiss actions; REC does not delete during playback");
         }
+        {
+            // Combine is a third actions row, only for strip-tracks files:
+            // the arrows step through Export, Combine, Delete and stop at the
+            // ends, and Enter dispatches combine: for the selected file.
+            Model gallery;Controller gc(gallery);gc.set_scene(SceneMode::GalleryBrowse);
+            gallery.backend.recordings={{"strips.mp4",1},{"whole.mp4",2}};
+            std::string action;
+            gc.apply_receiver=[&](const std::string& id,int){action=id;return std::string("Action requested");};
+            gallery.backend.gallery_action_strip_tracks=true;
+            gc.key(Key::Record);
+            check(gallery.gallery_action==RecordingAction::Export,"Combine file still defaults to export");
+            gc.key(Key::Down);
+            check(gallery.gallery_action==RecordingAction::Combine,"Down steps from export to combine");
+            gc.key(Key::Down);
+            check(gallery.gallery_action==RecordingAction::Delete,"Down steps from combine to delete");
+            gc.key(Key::Down);
+            check(gallery.gallery_action==RecordingAction::Delete,"Down stops at delete");
+            gc.key(Key::Up);
+            check(gallery.gallery_action==RecordingAction::Combine,"Up steps back to combine");
+            gc.key(Key::Up);
+            check(gallery.gallery_action==RecordingAction::Export,"Up steps back to export");
+            gc.key(Key::Up);
+            check(gallery.gallery_action==RecordingAction::Export,"Up stops at export");
+            gc.key(Key::Down);
+            gc.key(Key::Enter);
+            check(action.empty() && gallery.feedback=="Combine unavailable" && !gallery.gallery_action_name.empty(),"Unimplemented combine is visible but cannot dispatch");
+            gallery.backend.controls["recording_combine"].known=true;
+            gallery.backend.controls["recording_combine"].enabled=true;
+            gc.key(Key::Enter);
+            check(action=="combine:strips.mp4" && gallery.gallery_action_name.empty(),"Ready combine dispatches selected filename");
+            // A whole-picture file has no combine row: Down goes to delete.
+            gallery.backend.gallery_action_strip_tracks=false;
+            gc.key(Key::Record);
+            check(gallery.gallery_action==RecordingAction::Export,"Whole-picture file defaults to export");
+            gc.key(Key::Down);
+            check(gallery.gallery_action==RecordingAction::Delete,"Whole-picture file has no combine row");
+        }
         model.key_repeat = false; const auto keys_before = model.key_count;
         controller.key(Key::Up, true); check(model.key_count == keys_before, "Disabled repeats do not move the menu");
         model.key_repeat = true; controller.key(Key::Menu, true); check(model.key_count == keys_before, "Menu keys never auto-repeat");

@@ -1,5 +1,7 @@
 #include "controller.hpp"
+#include <algorithm>
 #include <stdexcept>
+#include <vector>
 
 namespace kestrel_ui {
 void Controller::tick(uint64_t now) {
@@ -90,6 +92,27 @@ void Controller::cancel_edit() {
     m.pending_.erase(m.edit_id_);
     m.edit_id_.clear(); m.stage = MenuStage::Browse; m.feedback = "Change cancelled"; ++m.menu_version;
 }
+// The actions menu's rows, in order: Export, Combine (strip-tracks files
+// only), Delete. Up/Left steps back, Down/Right steps forward, stopping at
+// the ends - with two rows this is exactly today's Export/Delete choice.
+std::vector<RecordingAction> gallery_actions(const Model &m) {
+    std::vector<RecordingAction> actions{RecordingAction::Export};
+    if (m.backend.gallery_action_strip_tracks) actions.push_back(RecordingAction::Combine);
+    actions.push_back(RecordingAction::Delete);
+    return actions;
+}
+RecordingAction prev_gallery_action(Model &m) {
+    const auto actions = gallery_actions(m);
+    const auto it = std::find(actions.begin(), actions.end(), m.gallery_action);
+    if (it == actions.end() || it == actions.begin()) return actions.front();
+    return *std::prev(it);
+}
+RecordingAction next_gallery_action(Model &m) {
+    const auto actions = gallery_actions(m);
+    const auto it = std::find(actions.begin(), actions.end(), m.gallery_action);
+    if (it == actions.end() || std::next(it) == actions.end()) return actions.back();
+    return *std::next(it);
+}
 void Controller::key(Key key, bool repeat) {
     auto& m = model_;
     const bool arrow = key == Key::Up || key == Key::Down || key == Key::Left || key == Key::Right;
@@ -125,13 +148,21 @@ void Controller::key(Key key, bool repeat) {
             if(key==Key::Back || key==Key::Menu || key==Key::Record) {
                 m.gallery_action_name.clear();m.feedback.clear();
             } else if(key==Key::Up || key==Key::Left) {
-                m.gallery_action=RecordingAction::Export;m.feedback.clear();
+                m.gallery_action=prev_gallery_action(m);m.feedback.clear();
             } else if(key==Key::Down || key==Key::Right) {
-                m.gallery_action=RecordingAction::Delete;m.feedback.clear();
+                m.gallery_action=next_gallery_action(m);m.feedback.clear();
             } else if(key==Key::Enter) {
                 if(m.gallery_action==RecordingAction::Delete) {
                     m.gallery_delete_name=m.gallery_action_name;
                     m.gallery_delete_chosen=false;m.feedback.clear();
+                } else if(m.gallery_action==RecordingAction::Combine) {
+                    if(!m.recording_combine_available()) {
+                        m.feedback="Combine unavailable";
+                    } else try {
+                        if(!apply_receiver)throw std::runtime_error("Recording combine is not connected");
+                        m.feedback=apply_receiver("combine:"+m.gallery_action_name,0);
+                        m.gallery_action_name.clear();
+                    } catch(const std::exception& e) {m.feedback=e.what();}
                 } else if(!m.recording_export_available()) {
                     m.feedback="HUD export unavailable";
                 } else try {

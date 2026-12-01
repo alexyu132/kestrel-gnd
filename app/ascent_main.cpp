@@ -18,6 +18,7 @@
 #include "hud/lvgl/preferences.hpp"
 #include "hud/lvgl/receiver_controls.hpp"
 #include "ascent_menu.hpp"
+#include "dvr/dvr_library.hpp"
 #include "dvr/dvr_sink.hpp"
 #include "dvr/dvr_strip_sink.hpp"
 #include "dvr/stream_recorder.hpp"
@@ -368,7 +369,14 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
             [&](bool on){source_decoder->suspend(on);},[&]{return source_decoder->suspended();}});
         const auto export_encoder=hal::find_hevc_encoder();
         const bool export_available=exporter->available() && access("/dev/ar9311-ge2d",R_OK|W_OK)==0 && !export_encoder.empty();
+        // Combine needs the encoder, not GE2D (it joins on CPU rows).
+        const bool combine_available=exporter->available() && !export_encoder.empty();
         uint64_t export_revision=0;
+        // The actions menu's Combine row is only for strip-tracks files: the
+        // recording the menu is open on, read when it changes (a box walk, so
+        // not every frame).
+        std::string gallery_action_checked;
+        bool gallery_action_strip_tracks=false;
         lv_init();
         struct LvLifetime { ~LvLifetime() { lv_deinit(); } } lv_lifetime;
         lv_tick_set_cb([] { return uint32_t(kestrel_ui::monotonic_us() / 1000); });
@@ -412,7 +420,7 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
             // Nothing opens a file on the card while it is being formatted
             // under a receiver that keeps running.
             if(formatting && (id=="record" || id.compare(0,5,"play:")==0 || id.compare(0,7,"delete:")==0 ||
-                              id.compare(0,7,"export:")==0))
+                              id.compare(0,7,"export:")==0 || id.compare(0,8,"combine:")==0))
                 throw std::runtime_error("Wait for the format to finish");
             if(id=="export_cancel") {exporter->cancel();return std::string("Canceling export...");}
             if(exporter->state().busy)throw std::runtime_error("Wait for export or cancel it first");
@@ -427,6 +435,21 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
                 model.backend.export_busy=true;model.backend.export_percent=0;
                 model.backend.export_file=id.substr(7);model.backend.export_message="Preparing export";
                 return std::string("Export started");
+            }
+            if(id.compare(0,8,"combine:")==0) {
+                const auto rec=recorder.state();const auto play=player.state();
+                if(recorder.is_recording() || rec.finishing || play.busy || play.deleting || mode.pending)
+                    throw std::runtime_error("Stop recording/playback and finish screen changes before combining");
+                // Combining suspends the live decoder for minutes (the job
+                // takes the hardware): never while the link is up.
+                if(link.link_up())
+                    throw std::runtime_error("Land first: combine after the link is down, with the air unit off");
+                if(export_encoder.empty())
+                    throw std::runtime_error("Hardware combine needs updated fpvOS firmware");
+                exporter->start_combine(id.substr(8),{o.platform.decoder_device,export_encoder});
+                model.backend.export_busy=true;model.backend.export_percent=0;
+                model.backend.export_file=id.substr(8);model.backend.export_message="Preparing combine";
+                return std::string("Combine started");
             }
             if(id=="screen_mode") {
                 if(mode.pending) {
@@ -753,6 +776,15 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
             auto& export_control=model.backend.controls["recording_export"];
             export_control={};export_control.known=true;export_control.action=true;
             export_control.enabled=!exporting.busy && export_available;
+            auto& combine_control=model.backend.controls["recording_combine"];
+            combine_control={};combine_control.known=true;combine_control.action=true;
+            combine_control.enabled=!exporting.busy && combine_available;
+            if(model.gallery_action_name!=gallery_action_checked) {
+                gallery_action_checked=model.gallery_action_name;
+                gallery_action_strip_tracks=gallery_action_checked.empty() ? false :
+                    dvr_lib::is_strip_tracks(o.recordings+"/"+gallery_action_checked);
+            }
+            model.backend.gallery_action_strip_tracks=gallery_action_strip_tracks;
             if(exporting.revision!=export_revision){export_revision=exporting.revision;model.feedback=exporting.message;}
             region_menu.update(model.backend);
             channel_menu.update(model.backend,now,model.channel_open);
