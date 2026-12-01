@@ -23,13 +23,19 @@ class ExportJob {
     };
     ExportJob(std::string directory, std::string executable, Media media);
     ~ExportJob();
+    // One job at a time: a HUD export, or a strip-tracks combine (the same
+    // worker, --combine, joining the strips into one whole picture).
+    enum class Kind { Export, Combine };
     void start(const std::string &name, std::vector<std::string> options);
+    void start_combine(const std::string &name, std::vector<std::string> options);
     void cancel();
     State state() const;
     bool available() const;
 
   private:
-    void run(std::string name, std::vector<std::string> options);
+    void start_kind(const std::string &name, std::vector<std::string> options, Kind kind,
+                    const char *preparing);
+    void run(std::string name, std::vector<std::string> options, Kind kind);
     std::string directory_, executable_;
     Media media_;
     mutable std::mutex mutex_;

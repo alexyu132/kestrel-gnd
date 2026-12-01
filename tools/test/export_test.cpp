@@ -49,6 +49,18 @@ int main(int argc, char **argv) {
         puts("EXPORT DONE");
         return 0;
     }
+    // The combine worker's invocation: kestrel-export --combine INPUT OUTPUT.part DECODER ENCODER.
+    if (argc == 6 && std::string(argv[1]) == "--combine") {
+        FILE *f = fopen(argv[3], "wb");
+        if (!f)
+            return 1;
+        fputs("test-only finalized combined video contents", f);
+        fclose(f);
+        puts("EXPORT PROGRESS 40");
+        fflush(stdout);
+        puts("EXPORT DONE");
+        return 0;
+    }
     try {
         char temp[] = "export-test-XXXXXX";
         check(mkdtemp(temp), "test directory");
@@ -285,6 +297,21 @@ int main(int argc, char **argv) {
             check(entry.path().filename().string()[0] != '.', "partial output cleaned");
         check(fs::file_size(input) == original && held == resumed,
               "original preserved and all resource leases released");
+        {
+            // The combine job: the worker is invoked with --combine, and the
+            // result is published with the -combined- suffix, not -hud-.
+            dvr::ExportJob combine_job(directory, fs::read_symlink("/proc/self/exe"),
+                                       {[&](bool on) { suspended = on; }, [&] { return suspended.load(); }});
+            combine_job.start_combine("strips.mp4", {"decoder", "encoder"});
+            wait([&] { return !combine_job.state().busy; });
+            const auto combined = combine_job.state();
+            check(!combined.output.empty() && fs::exists(combined.output) && combined.percent == 100,
+                  "combine result published");
+            check(combined.output.find("-combined-") != std::string::npos &&
+                      combined.message.rfind("Combined video saved: ", 0) == 0,
+                  "combine result is named and reported as a combine");
+            check(!suspended, "media restored after combine");
+        }
         {
             // What a worker that outlived a crashed kestrel-gnd leaves behind.
             std::ofstream(directory + "/exports/.hud-Stale1") << "partial";

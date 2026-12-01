@@ -67,6 +67,13 @@ void ExportJob::cancel() {
         state_.message = "Canceling export";
 }
 void ExportJob::start(const std::string &name, std::vector<std::string> options) {
+    start_kind(name, std::move(options), Kind::Export, "Preparing export");
+}
+void ExportJob::start_combine(const std::string &name, std::vector<std::string> options) {
+    start_kind(name, std::move(options), Kind::Combine, "Preparing combine");
+}
+void ExportJob::start_kind(const std::string &name, std::vector<std::string> options, Kind kind,
+                           const char *preparing) {
     require(dvr_lib::safe_name(name) && dvr_lib::ends_with(name, ".mp4"), "Not a recording filename");
     require(available(), "Export worker unavailable");
     require(!state().busy, "An export is already running");
@@ -78,19 +85,21 @@ void ExportJob::start(const std::string &name, std::vector<std::string> options)
         state_.percent = 0;
         state_.file = name;
         state_.output.clear();
-        state_.message = "Preparing export";
+        state_.message = preparing;
     }
     cancel_ = false;
     try {
-        thread_ = std::thread(
-            [this, name, options = std::move(options)]() mutable { run(name, std::move(options)); });
+        thread_ = std::thread([this, name, options = std::move(options), kind]() mutable {
+            run(name, std::move(options), kind);
+        });
     } catch (...) {
         std::lock_guard<std::mutex> lock(mutex_);
         state_.busy = false;
         throw;
     }
 }
-void ExportJob::run(std::string name, std::vector<std::string> options) {
+void ExportJob::run(std::string name, std::vector<std::string> options, Kind kind) {
+    const bool combine = kind == Kind::Combine;
     std::string temporary, published, message;
     pid_t child = -1;
     bool suspended = false;
@@ -113,8 +122,8 @@ void ExportJob::run(std::string name, std::vector<std::string> options) {
         temporary = path.data();
         fcntl(file.n, F_SETFD, FD_CLOEXEC);
         const auto suffix = temporary.substr(temporary.size() - 6);
-        published =
-            folder + "/" + name.substr(0, std::min<size_t>(name.size() - 4, 180)) + "-hud-" + suffix + ".mp4";
+        published = folder + "/" + name.substr(0, std::min<size_t>(name.size() - 4, 180)) +
+                    (combine ? "-combined-" : "-hud-") + suffix + ".mp4";
         suspended = true;
         media_.suspend(true);
         auto deadline = Clock::now() + std::chrono::seconds(10);
@@ -138,7 +147,11 @@ void ExportJob::run(std::string name, std::vector<std::string> options) {
         require(!posix_spawn_file_actions_adddup2(&actions, write.n, STDOUT_FILENO),
                 "Cannot connect export status");
         require(!spawn_close_descriptors(&actions), "Cannot isolate export descriptors");
-        std::vector<std::string> args{executable_, directory_ + "/" + name, temporary};
+        std::vector<std::string> args{executable_};
+        if (combine)
+            args.push_back("--combine");
+        args.push_back(directory_ + "/" + name);
+        args.push_back(temporary);
         args.insert(args.end(), options.begin(), options.end());
         std::vector<char *> argv;
         for (auto &a : args)
@@ -176,7 +189,8 @@ void ExportJob::run(std::string name, std::vector<std::string> options) {
                         last_progress = Clock::now();
                         std::lock_guard<std::mutex> lock(mutex_);
                         state_.percent = percent;
-                        state_.message = cancel_ ? "Canceling export" : "Exporting with HUD";
+                        state_.message =
+                            cancel_ ? "Canceling export" : combine ? "Combining strips" : "Exporting with HUD";
                     } else if (line == "EXPORT DONE")
                         done = true;
                     else if (line.compare(0, 13, "EXPORT ERROR ") == 0)
@@ -220,9 +234,11 @@ void ExportJob::run(std::string name, std::vector<std::string> options) {
         dir.n = open(folder.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
         if (dir.n >= 0)
             fsync(dir.n);
-        message = "Export saved: exports/" + std::filesystem::path(published).filename().string();
+        message = combine ? "Combined video saved: exports/" + std::filesystem::path(published).filename().string()
+                          : "Export saved: exports/" + std::filesystem::path(published).filename().string();
     } catch (const std::exception &e) {
-        message = cancel_ ? "Export canceled" : std::string("Export failed: ") + e.what();
+        message = cancel_ ? (combine ? "Combine canceled" : "Export canceled")
+                          : std::string(combine ? "Combine failed: " : "Export failed: ") + e.what();
         published.clear();
     }
     if (child > 0) {
