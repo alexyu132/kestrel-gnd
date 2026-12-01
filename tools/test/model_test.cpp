@@ -338,6 +338,10 @@ static void commands_test(Rig& b, HudLike& h) {
     CHECK(st.get(rs::ar8030_max_exp_us) == 0);
     const Ticket te = b.model.encoder().set_max_exposure(2000);
     CHECK(te.value == 2000 && st.get(rs::ar8030_max_exp_us) == 2000);
+    // Anti-Flicker: saved too, off until asked.
+    CHECK(st.get(rs::ar8030_antiflicker_hz) == 0);
+    const Ticket ta = b.model.encoder().set_antiflicker(50);
+    CHECK(ta.value == 50 && st.get(rs::ar8030_antiflicker_hz) == 50);
     // Strips: 2 until asked, saved as asked.
     CHECK(st.get(rs::ar8030_strips) == 2);
     const Ticket ts = b.model.encoder().set_strips(4);

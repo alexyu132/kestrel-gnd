@@ -24,7 +24,7 @@ Ar8030Link::Ar8030Link(radio::Model& model, const Ar8030Config& cfg,
       tx_power_mw(cfg.tx_power_mw), tx_power_want_mw(cfg.tx_power_want_mw),
       air_floor_us(cfg.air_floor_us), skip_handshake(cfg.skip_handshake),
       standby_mode(cfg.standby_mode), prj_rf_bw(cfg.prj_rf_bw), prj_rf_pwr_mw(cfg.prj_rf_pwr_mw),
-      air_bw(cfg.air_bw), max_kbps(cfg.max_kbps), max_exp_us(cfg.max_exp_us), strips(cfg.strips),
+      air_bw(cfg.air_bw), max_kbps(cfg.max_kbps), max_exp_us(cfg.max_exp_us), antiflicker_hz(cfg.antiflicker_hz), strips(cfg.strips),
       early_strip_frac(cfg.early_strip_frac), air_logs(cfg.air_logs),
       stream_decode(cfg.stream_decode), max_bw_mhz(cfg.max_bw_mhz), max_mcs(cfg.max_mcs),
       steady(cfg.steady), radio_fw(cfg.radio_fw), link_profile(cfg.link_profile), frame_mode(cfg.frame_mode),
@@ -67,7 +67,7 @@ Ar8030Link::~Ar8030Link() { disconnect_bb(); }
 // loads with restarts it here.
 void Ar8030Link::apply(const radio::Command& c) {
     using namespace radio;
-    static_assert(std::variant_size_v<Command> == 18, "a new command: carry it out here (and save it in Model::save if it is a setting)");
+    static_assert(std::variant_size_v<Command> == 19, "a new command: carry it out here (and save it in Model::save if it is a setting)");
     if (const auto* a = std::get_if<cmd::AirLogs>(&c)) {
         air_logs = a->on;
         request_setting(CAM_AIR_LOGS, a->on);
@@ -87,6 +87,9 @@ void Ar8030Link::apply(const radio::Command& c) {
     } else if (const auto* a = std::get_if<cmd::MaxExposure>(&c)) {
         max_exp_us = a->us;
         request_setting(CAM_MAX_EXP_US, a->us);
+    } else if (const auto* a = std::get_if<cmd::AntiFlicker>(&c)) {
+        antiflicker_hz = a->hz;
+        request_setting(CAM_ANTIFLICKER, a->hz);
     } else if (const auto* a = std::get_if<cmd::Strips>(&c)) {
         // Asked now of an air unit that has them; its info re-asks while it
         // says otherwise.
@@ -164,6 +167,7 @@ radio::State Ar8030Link::held() const {
     s.frame_mode = frame_mode;
     s.max_kbps = max_kbps;
     s.max_exp_us = max_exp_us;
+    s.antiflicker_hz = antiflicker_hz;
     s.strips = strips;
     s.early_strip_frac = early_strip_frac;
     s.max_bw_mhz = max_bw_mhz;

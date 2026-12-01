@@ -301,9 +301,11 @@ int OSD::video_row(int shown) const {
     if (shown == 1) return 10;    // Max Bitrate
     const uint16_t feat = air_feat_.load();
     const int s = (feat & kAirStripsFeat) ? 1 : 0, e = (feat & kAirMaxExpFeat) ? 1 : 0;
+    const int k = (feat & kAirAntiFlickerFeat) ? 1 : 0;
     if (s && shown == 2) return 12;          // Strips
     if (e && shown == 2 + s) return 11;      // Max Exposure
-    const int first = 2 + s + e;             // Rotate, the first camera row
+    if (k && shown == 2 + s + e) return 13;  // Anti-Flicker
+    const int first = 2 + s + e + k;         // Rotate, the first camera row
     // Scene (row 2) not listed where the air unit does not apply it (the P1 Air).
     const bool scene = cam_row_ok(2);
     if (shown < first || shown >= first + (scene ? 9 : 8)) return -1;
@@ -567,7 +569,7 @@ std::vector<OSD::MenuItem> OSD::menu_items(int tab) const {
             // at all otherwise (video_row skips it then): Strips (row 12),
             // where both ends can, and Max Exposure (11), where the air
             // unit's kestrel-air takes it while it runs (maxexp=1: the P1 Air,
-            // the Lites).
+            // the Lites), then Anti-Flicker (13) likewise (antiflicker=1).
             const uint16_t feat = air_feat_.load();
             int at = 2;
             if (feat & kAirStripsFeat)
@@ -577,11 +579,22 @@ std::vector<OSD::MenuItem> OSD::menu_items(int tab) const {
                                                    "still, but less detail in each and more joins where they "
                                                    "meet. OFF: whole pictures."});
             if (feat & kAirMaxExpFeat)
-                items.insert(items.begin() + at,
+                items.insert(items.begin() + at++,
                              MenuItem{"Max Exposure", 1, "Longest exposure the camera's auto exposure may use. "
                                                          "Shorter: less motion blur and a fresher picture, the "
                                                          "gain making up the light, so more grain when dark. "
                                                          "OFF: the camera's own (the P1 Air: 10 ms indoors)."});
+            if (feat & kAirAntiFlickerFeat)
+                items.insert(items.begin() + at,
+                             MenuItem{"Anti-Flicker", 1, "Stops mains lighting from flickering or banding in the "
+                                                         "picture by holding the camera's exposure at whole mains "
+                                                         "half-cycles. Pick your mains frequency (50 Hz: Europe, "
+                                                         "most of Asia; 60 Hz: the Americas). Latency: none on the"
+                                                         " P1 Air and AIO, which only shorten the exposure; the "
+                                                         "Ascent Lite lengthens a short one to a half-cycle "
+                                                         "indoors: up to 4 ms more at 60 Hz, 5 ms at 50 Hz, and "
+                                                         "more motion blur. No effect in bright light, or with Max"
+                                                         " Exposure under 10 ms (50 Hz) or 8 ms (60 Hz)."});
         }
     } else if (tab == 1) { // RF Tab
         // Bind and Channel are actions (type 3): Enter does the thing, the
@@ -1082,6 +1095,10 @@ void OSD::menu_apply_change(int tab, int index, int dir) {
                    menu_ar_maxexp = menu_step(menu_ar_maxexp, dir, kArMaxExpCount);
                break;
            case 12: menu_ar_strips = menu_step(menu_ar_strips, dir, kArStripsCount); break;
+           case 13:
+               if (air_feat_.load() & kAirAntiFlickerFeat)
+                   menu_ar_antiflicker = menu_step(menu_ar_antiflicker, dir, kArAntiFlickerCount);
+               break;
            default: break;
        }
     } else if (menu_tab == 1) {
@@ -1363,6 +1380,7 @@ void OSD::menu_value_text(int tab, int i, char* val_buf, size_t cap) {
                 break;
             case 11: snprintf(val_buf, cap, "< %s >", kArMaxExpLabels[menu_ar_maxexp]); break;
             case 12: snprintf(val_buf, cap, "< %s >", kArStripsLabels[menu_ar_strips]); break;
+            case 13: snprintf(val_buf, cap, "< %s >", kArAntiFlickerLabels[menu_ar_antiflicker]); break;
             default: break;
         }
     } else if (menu_tab == 1) { // AR8030 RF items

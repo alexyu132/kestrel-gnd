@@ -147,7 +147,7 @@ std::vector<MenuRow> Model::rows(uint64_t now) const {
         // After Max Bitrate, each only where it can be had (receiver_controls
         // lists it then): Strips where both ends can, Early Strip where the
         // air unit takes it live, Max Exposure where the air unit takes it
-        // live - as the VRX Pro's menu has them.
+        // live, then Anti-Flicker likewise - as the VRX Pro's menu has them.
         int at = 2;
         if (backend.controls.count("Strips"))
             result.insert(result.begin() + at++, unavailable("Strips", "Strips",
@@ -161,10 +161,18 @@ std::vector<MenuRow> Model::rows(uint64_t now) const {
                 "written yet (a torn picture). 65% is today's behaviour; 55-60% is bench only. Takes "
                 "effect at the next picture. Needs VIDEO > Strips at 2 or more."));
         if (backend.controls.count("Max Exposure"))
-            result.insert(result.begin() + at, unavailable("Max Exposure", "Max Exposure",
+            result.insert(result.begin() + at++, unavailable("Max Exposure", "Max Exposure",
                 "Longest exposure the camera's auto exposure may use. Shorter: less motion blur and a "
                 "fresher picture, the gain making up the light, so more grain when dark. OFF: the "
                 "camera's own (the P1 Air: 10 ms indoors)."));
+        if (backend.controls.count("Anti-Flicker"))
+            result.insert(result.begin() + at, unavailable("Anti-Flicker", "Anti-Flicker",
+                "Stops mains lighting from flickering or banding in the picture by holding the camera's "
+                "exposure at whole mains half-cycles. Pick your mains frequency (50 Hz: Europe, most of Asia; "
+                "60 Hz: the Americas). Latency: none on the P1 Air and AIO, which only shorten the exposure; "
+                "the Ascent Lite lengthens a short one to a half-cycle indoors: up to 4 ms more at 60 Hz, "
+                "5 ms at 50 Hz, and more motion blur. No effect in bright light, or with Max Exposure under "
+                "10 ms (50 Hz) or 8 ms (60 Hz)."));
         return result;
     }
     if (tab == 1) {

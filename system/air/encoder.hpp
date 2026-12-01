@@ -11,6 +11,7 @@ namespace air {
 struct EncoderState {
     int max_kbps = 0;              // 0: none
     int max_exp_us = 0;            // 0: none
+    int antiflicker_hz = 0;        // 50 or 60 Hz mains (0: off)
     int strips = 1;                // pictures in strips (1: whole pictures)
     int early_strip_frac = 650;    // per mille (0: off, else 550..850)
     uint32_t taken = 0;            // the last change carried out (Ticket::seq)
@@ -42,6 +43,17 @@ static inline int ar_maxexp_index(int us) {
     for (int i = 0; i < kArMaxExpCount; i++) if (kArMaxExpVals[i] == us) return i;
     return kArMaxExpCount - 1;   // OFF
 }
+// Anti-Flicker: the mains frequency (Hz; 0, OFF: none) whose lighting the air
+// unit's auto exposure keeps from flickering - an exposure longer than a mains
+// half-cycle shortened to whole ones. A kestrel-air that says antiflicker=1 in
+// its info takes it live.
+static const int kArAntiFlickerVals[]     = { 0, 50, 60 };
+static const char* kArAntiFlickerLabels[] = { "OFF", "50 Hz", "60 Hz" };
+static const int kArAntiFlickerCount = 3;
+static inline int ar_antiflicker_index(int hz) {
+    for (int i = 0; i < kArAntiFlickerCount; i++) if (kArAntiFlickerVals[i] == hz) return i;
+    return 0;   // OFF
+}
 // Strips: each picture encoded and sent as strips of rows, the top one out of
 // the air unit's encoder sooner (ar8030_strips; OFF: whole pictures).
 static const int kArStripsVals[]     = { 1, 2, 3, 4 };
@@ -62,6 +74,8 @@ static const uint16_t kFeatStrips = 0x2000;
 // ... and the one saying it takes Max Exposure live (its info's maxexp=1, =
 // Ar8030Link::kAirFeatMaxExp).
 static const uint16_t kFeatMaxExp = 0x1000;
+// ... and Anti-Flicker (its info's antiflicker=1, = Ar8030Link::kAirFeatAntiFlicker).
+static const uint16_t kFeatAntiFlicker = 0x8000;
 static inline int ar_strips_index(int n) {
     for (int i = 0; i < kArStripsCount; i++) if (kArStripsVals[i] == n) return i;
     return n < 1 ? 0 : kArStripsCount - 1;
@@ -71,6 +85,7 @@ class Encoder : public Part<EncoderState> {
 public:
     virtual Ticket set_max_bitrate(int kbps) = 0;   // RADIO > Max Bitrate (kestrel-air takes it)
     virtual Ticket set_max_exposure(int us) = 0;    // VIDEO > Max Exposure (a kestrel-air that says maxexp=1)
+    virtual Ticket set_antiflicker(int hz) = 0;     // VIDEO > Anti-Flicker (one that says antiflicker=1)
     virtual Ticket set_strips(int n) = 0;           // VIDEO > Strips (one that says strips=N/M, M > 1)
     virtual Ticket set_early_strip_frac(int frac) = 0;  // VIDEO > Early Strip (one that says earlyfrac=1)
 };

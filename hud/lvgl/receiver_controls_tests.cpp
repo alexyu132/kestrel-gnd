@@ -20,7 +20,7 @@ struct Camera : Fake<air::Camera,air::CameraState> {
     Ticket set(air::CameraField f,int v) override { field=f; return request(v); }
     Ticket set_mode(int v) override { return request(v); }
 };
-struct Encoder : Fake<air::Encoder,air::EncoderState> { Ticket set_max_bitrate(int v) override { return request(v); } Ticket set_max_exposure(int v) override { return request(v); } Ticket set_strips(int v) override { return request(v); } Ticket set_early_strip_frac(int v) override { return request(v); } };
+struct Encoder : Fake<air::Encoder,air::EncoderState> { Ticket set_max_bitrate(int v) override { return request(v); } Ticket set_max_exposure(int v) override { return request(v); } Ticket set_antiflicker(int v) override { return request(v); } Ticket set_strips(int v) override { return request(v); } Ticket set_early_strip_frac(int v) override { return request(v); } };
 struct Air : Fake<air::Radio,air::RadioState> { bool take_resend(air::Resend&) override {return false;} uint64_t resends_dropped() const override {return 0;} Ticket set_tx_power(int v) override { return request(v); } };
 struct Unit : Fake<air::Unit,air::UnitState> {
     Ticket set_standby(bool v) override { return request(v); }
@@ -162,6 +162,24 @@ int main() {
             encoder.calls=0; unit.value.early_frac=false; ++unit.revision; controls.update(state,now);
             check(!state.controls.count("Early Strip"),"Early Strip goes when earlyfrac does");
             unit.value.features=0; ++unit.revision; controls.update(state,now);
+            // Anti-Flicker: listed only where the air unit takes it live, after
+            // Max Exposure, in Hz on the wire.
+            check(!state.controls.count("Anti-Flicker"),"Anti-Flicker not listed without antiflicker=1");
+            unit.value.features=air::kFeatMaxExp|air::kFeatAntiFlicker; encoder.value.antiflicker_hz=50;
+            ++unit.revision; ++encoder.revision; controls.update(state,now);
+            const auto& af=state.controls.at("Anti-Flicker");
+            check(af.enabled && af.choices.size()==3 && af.choices[0].value==0 && af.choices[0].label=="OFF" &&
+                  af.choices[1].value==50 && af.choices[1].label=="50 Hz" &&
+                  af.choices[2].value==60 && af.choices[2].label=="60 Hz","Anti-Flicker offers OFF, 50 Hz and 60 Hz");
+            const auto rows4=model.rows(now);
+            check(rows4[2].id=="Max Exposure" && rows4[3].id=="Anti-Flicker" && rows4[3].value=="50 Hz" && rows4[3].editable,
+                  "Anti-Flicker follows Max Exposure and shows the frequency");
+            controls.apply("Anti-Flicker",60,now);
+            check(encoder.calls==1 && encoder.last==60,"Anti-Flicker asks the encoder for the frequency in Hz");
+            encoder.calls=0; unit.value.features=air::kFeatAntiFlicker; ++unit.revision; controls.update(state,now);
+            check(model.rows(now)[2].id=="Anti-Flicker","Anti-Flicker follows Max Bitrate without the others");
+            unit.value.features=0; ++unit.revision; controls.update(state,now);
+            check(!state.controls.count("Anti-Flicker"),"Anti-Flicker goes when antiflicker does");
         }
         check(state.controls.at("Max Bitrate").enabled,"P1 bitrate is supported");
         {

@@ -21,7 +21,7 @@ void Ar8030Link::publish_air_info() {
     model_.air_info(a);
 }
 
-const Ar8030Link::AirCap Ar8030Link::kAirCaps[15] = {
+const Ar8030Link::AirCap Ar8030Link::kAirCaps[16] = {
     { kAirFeatLatInfo,      "air-timing",    "Air Timing" },
     { kAirFeatApClock,      "radio-clock",   "Radio Clock" },
     { kAirSaidFrameClock,   "frame-clock",   "Frame Clock" },
@@ -36,6 +36,7 @@ const Ar8030Link::AirCap Ar8030Link::kAirCaps[15] = {
     { kAirFeatPwrLvl,       "power-levels",  "TX Power Levels" },
     { kAirFeatPwr400,       "power-400",     "TX Power 400mW" },
     { kAirFeatMaxExp,       "exposure-cap",  "Exposure Cap" },
+    { kAirFeatAntiFlicker,  "anti-flicker",  "Anti-Flicker" },
     { kAirFeatStrips,       "strips",        "Strips" },
 };
 
@@ -788,6 +789,7 @@ void Ar8030Link::apply_pending_settings() {
             case CAM_AIR_LOGS:  cmd = sky::CMD_KA_LOGS;        name = "air flight logs"; break;
             case CAM_MAX_EXP_US: cmd = sky::CMD_KA_MAX_EXP;    name = "exposure cap us"; break;
             case CAM_STRIPS:    cmd = sky::CMD_KA_STRIPS;      name = "strips a picture"; break;
+            case CAM_ANTIFLICKER: cmd = sky::CMD_KA_ANTIFLICKER; name = "anti-flicker Hz"; break;
             case CAM_EARLY_STRIP_FRAC: cmd = sky::CMD_KA_EARLY_STRIP_FRAC; name = "early strip frac per mille"; break;
             case CAM_GENLOCK:   cmd = sky::CMD_KA_GENLOCK;     name = "genlock phase error us"; break;
             case CAM_WORK_LIST: cmd = sky::CMD_SET_WORK_CHAN_LIST; name = "work channels"; break;
@@ -807,6 +809,11 @@ void Ar8030Link::apply_pending_settings() {
         // Max Exposure only to an air unit whose info says it takes it
         // (maxexp=1): the info sends it then (u32 us, the default below).
         if (item.first == CAM_MAX_EXP_US && !(air_info_feat_ & kAirFeatMaxExp)) {
+            printf("ar8030: %s = %d kept for an air unit that takes it\n", name, item.second);
+            continue;
+        }
+        // Anti-Flicker likewise (antiflicker=1; one byte, with those below).
+        if (item.first == CAM_ANTIFLICKER && !(air_info_feat_ & kAirFeatAntiFlicker)) {
             printf("ar8030: %s = %d kept for an air unit that takes it\n", name, item.second);
             continue;
         }
@@ -850,7 +857,8 @@ void Ar8030Link::apply_pending_settings() {
             uint8_t v[2] = { 0, (uint8_t)item.second };
             f = sky_proto.build(cmd, v, sizeof(v));
         } else if (item.first == CAM_STANDBY || item.first == CAM_BW ||
-                   item.first == CAM_MAX_BW || item.first == CAM_AIR_LOGS || item.first == CAM_STRIPS) {
+                   item.first == CAM_MAX_BW || item.first == CAM_AIR_LOGS || item.first == CAM_STRIPS ||
+                   item.first == CAM_ANTIFLICKER) {
             f = sky_proto.build_u8(cmd, (uint8_t)item.second);
         } else {
             f = sky_proto.build_u32(cmd, (uint32_t)item.second);
@@ -1001,6 +1009,7 @@ void Ar8030Link::note_air_info(const uint8_t *pl, size_t n) {
             if (e.first == "720p90" && e.second == "1") xf |= kAirFeat720p90;
             if (e.first == "pwr400" && e.second == "1") xf |= kAirFeatPwr400;
             if (e.first == "maxexp" && e.second == "1") xf |= kAirFeatMaxExp;
+            if (e.first == "antiflicker" && e.second == "1") xf |= kAirFeatAntiFlicker;
             int sn = 0, sm = 0;
             if (e.first == "strips" && sscanf(e.second.c_str(), "%d/%d", &sn, &sm) == 2 && sm > 1 &&
                 strips_supported())
@@ -1011,6 +1020,8 @@ void Ar8030Link::note_air_info(const uint8_t *pl, size_t n) {
         if (first || xf != air_info_feat_) {
             const bool pwr = (xf ^ air_info_feat_) & kAirFeatPwr400;
             const bool new_maxexp = (xf & kAirFeatMaxExp) && (first || !(air_info_feat_ & kAirFeatMaxExp));
+            const bool new_antiflicker = (xf & kAirFeatAntiFlicker) &&
+                                         (first || !(air_info_feat_ & kAirFeatAntiFlicker));
             air_info_feat_ = xf;
             const uint16_t f = air_kestrel_ ? (uint16_t)(air_feat_ | xf) : 0;
             model_.update_unit([&](air::UnitState &a) { a.features = f; });
@@ -1019,6 +1030,8 @@ void Ar8030Link::note_air_info(const uint8_t *pl, size_t n) {
             // Max Exposure: once a link, when its info first says it takes it
             // (it keeps the launcher's until then).
             if (new_maxexp) request_setting(CAM_MAX_EXP_US, max_exp_us.load());
+            // Anti-Flicker likewise.
+            if (new_antiflicker) request_setting(CAM_ANTIFLICKER, antiflicker_hz.load());
         } else if (modes_changed) {
             check_air_modes();
         }
@@ -1064,7 +1077,7 @@ void Ar8030Link::note_air_info(const uint8_t *pl, size_t n) {
     // while the air unit says otherwise - after its kestrel-air started
     // again, or a link that dropped (it goes back to whole pictures then).
     // run=: new at each kestrel-air start, which then has lost what it was
-    // sent once a link (Max Exposure). Neither shown nor logged.
+    // sent once a link (Max Exposure, Anti-Flicker). Neither shown nor logged.
     for (auto it = kv.begin(); it != kv.end();) {
         if (it->first == "strips") {
             int now = 0, max = 0;
@@ -1074,6 +1087,7 @@ void Ar8030Link::note_air_info(const uint8_t *pl, size_t n) {
                 printf("ar8030: the air unit's kestrel-air started again - its settings sent again\n");
                 if (air_info_feat_ & kAirFeatMaxExp) request_setting(CAM_MAX_EXP_US, max_exp_us.load());
                 if (air_takes_early_frac_) request_setting(CAM_EARLY_STRIP_FRAC, early_strip_frac.load());
+                if (air_info_feat_ & kAirFeatAntiFlicker) request_setting(CAM_ANTIFLICKER, antiflicker_hz.load());
             }
             air_run_ = it->second;
         } else { ++it; continue; }

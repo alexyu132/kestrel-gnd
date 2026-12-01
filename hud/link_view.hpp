@@ -12,7 +12,7 @@ namespace hud {
 
 // What the menu asked, each with its ticket (Ticket::seq 0: nothing asked).
 struct Asked {
-    Ticket kbps, bw, frame, mcs, steady, fw, profile, hop, exp, strips;
+    Ticket kbps, bw, frame, mcs, steady, fw, profile, hop, exp, strips, antiflicker;
 };
 
 struct LinkView {
@@ -24,6 +24,7 @@ struct LinkView {
     int frame_mode = 0;
     int max_kbps = 0;
     int max_exp_us = 0;
+    int antiflicker_hz = 0;
     int strips = 1;
     int max_bw_mhz = 0;
     int steady = 0;

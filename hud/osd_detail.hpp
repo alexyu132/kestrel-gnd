@@ -83,6 +83,10 @@ using air::kArMaxBrVals; using air::kArMaxBrLabels; using air::kArMaxBrCount; us
 // in the unit's features).
 using air::kArMaxExpVals; using air::kArMaxExpLabels; using air::kArMaxExpCount; using air::ar_maxexp_index;
 static const uint16_t kAirMaxExpFeat = 0x1000;   // = Ar8030Link::kAirFeatMaxExp
+// Anti-Flicker's likewise, where its info says antiflicker=1.
+using air::kArAntiFlickerVals; using air::kArAntiFlickerLabels; using air::kArAntiFlickerCount;
+using air::ar_antiflicker_index;
+static const uint16_t kAirAntiFlickerFeat = 0x8000;   // = Ar8030Link::kAirFeatAntiFlicker
 // Strips' choices: system/air/encoder.hpp. Listed only where both ends can:
 // an air unit whose info says strips=N/M (M > 1) and a goggle that joins them
 // (the radio's Ar8030Link::kAirFeatStrips).

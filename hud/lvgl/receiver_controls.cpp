@@ -122,6 +122,10 @@ void ReceiverControls::update(BackendState& state, uint64_t now) {
     // Max Exposure: only where the air unit takes it live (its info's maxexp=1).
     if(linked && (u.features & air::kFeatMaxExp))
         choice("Max Exposure",e.max_exp_us,true,true,table(air::kArMaxExpVals,air::kArMaxExpLabels,air::kArMaxExpCount));
+    // Anti-Flicker likewise (antiflicker=1).
+    if(linked && (u.features & air::kFeatAntiFlicker))
+        choice("Anti-Flicker",e.antiflicker_hz,true,true,
+               table(air::kArAntiFlickerVals,air::kArAntiFlickerLabels,air::kArAntiFlickerCount));
     // Share the legacy menu's mode/level mapping and per-air-unit limits: the
     // saved level fitted to this air unit's list, as the link sends it. Known
     // once the air unit has said what it is (prj), as in the legacy menu.
@@ -180,6 +184,7 @@ std::string ReceiverControls::apply(const std::string& id,int value,uint64_t now
     else if(id=="Strips") encoder_.set_strips(value);
     else if(id=="Early Strip") encoder_.set_early_strip_frac(value);
     else if(id=="Max Exposure") encoder_.set_max_exposure(value);
+    else if(id=="Anti-Flicker") encoder_.set_antiflicker(value);
     else if(id=="Video Mode") camera_.set_mode(value);
     else if(id=="power" || id=="power_mode") {
         const auto a=air_.state();

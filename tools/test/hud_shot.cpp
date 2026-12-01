@@ -104,6 +104,7 @@ struct FakeCamera : Fake<air::Camera> {
 struct FakeEncoder : Fake<air::Encoder> {
     Ticket set_max_bitrate(int kbps) override { return ask(kbps); }
     Ticket set_max_exposure(int us) override { return ask(us); }
+    Ticket set_antiflicker(int hz) override { return ask(hz); }
     Ticket set_strips(int n) override { return ask(n); }
 };
 struct FakeAirRadio : Fake<air::Radio> {

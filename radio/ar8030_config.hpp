@@ -56,6 +56,7 @@ struct Ar8030Config {
     int air_bw = -1;                 // air-side bandwidth, sky cmd 0x24, UNVERIFIED units; -1 disables
     int max_kbps = 0;                // ar8030_max_kbps: the video bitrate cap sent at link-up, 0 = none
     int max_exp_us = 0;              // ar8030_max_exp_us: the exposure cap (0 none), sent once its info says maxexp=1
+    int antiflicker_hz = 0;          // ar8030_antiflicker_hz: 50 or 60 Hz mains (0 off), sent once its info says antiflicker=1
     int strips = 2;                  // ar8030_strips: strips asked of an air unit that has them (1: whole pictures)
     int early_strip_frac = 650;      // ar8030_early_strip_frac: per mille, sent once its info says earlyfrac=1
     bool air_logs = false;           // hud_debug: the air unit's flight logs, sent at link-up

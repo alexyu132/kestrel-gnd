@@ -527,6 +527,7 @@ class OSD : public display::VideoListener {
         float    serial_rate_ = 0;             // frames a second
         int menu_ar_maxbr = 0;     // index into kArMaxBrVals (0 = AUTO, no cap)
         int menu_ar_maxexp = 8;    // index into kArMaxExpVals (8 = OFF)
+        int menu_ar_antiflicker = 0;   // index into kArAntiFlickerVals (0 = OFF)
         int menu_ar_strips = 1;    // index into kArStripsVals (1 = 2 strips)
         int menu_ar_maxbw = 4;     // index into kArMaxBwVals (0 = AUTO, 4 = 40 MHz)
         int menu_ar_frame = 0;     // index into kArFrameVals (0 = SHORT, mode 2)

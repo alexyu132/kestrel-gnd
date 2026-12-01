@@ -18,6 +18,9 @@ inline constexpr Setting<int> ar8030_max_kbps{"ar8030_max_kbps", 0};
 // VIDEO > Max Exposure: the air unit's auto exposure goes no longer, us (0 none,
 // the default: a cap trades the picture indoors for a few ms, the pilot's choice).
 inline constexpr Setting<int> ar8030_max_exp_us{"ar8030_max_exp_us", 0};
+// VIDEO > Anti-Flicker: the mains frequency the air unit's auto exposure keeps
+// to whole half-cycles of, Hz (50 or 60; 0 OFF, the default: its camera's own).
+inline constexpr Setting<int> ar8030_antiflicker_hz{"ar8030_antiflicker_hz", 0};
 // VIDEO > Strips: the strips a kestrel-air that has them encodes each picture
 // in (KA_CMD_STRIPS), sent as each one, joined again here; 1: whole pictures.
 // 2 by default: row 0 lit 35.5-36.4 ms (whole pictures 39.3) with one join;
