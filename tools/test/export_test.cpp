@@ -1,5 +1,7 @@
 #include "dvr/export_job.hpp"
+#include "dvr/dvr_library.hpp"
 #include "dvr/export_source.hpp"
+#include "dvr/strip_combine.hpp"
 #include "recording_fixture.hpp"
 #include <chrono>
 #include <cstdio>
@@ -86,6 +88,126 @@ int main(int argc, char **argv) {
                 ticks += s.ticks;
             }
             check(source.duration_us == ticks * 1000000 / 90000, "duration preserved");
+        }
+        // Two strip tracks in one file: track 0 is the top strip (8 pictures),
+        // track 1 the next (7: one dropped). The frame bytes are placeholders
+        // - the reader never decodes - so the captures are defined by the
+        // timeline and the start stamps, which is what the plan reads. Track 1
+        // starts one capture in (its first picture was dropped in flight), and
+        // its 3000-tick gap is the dropped capture after its fourth sample.
+        const std::string strips = directory + "/strips.mp4";
+        {
+            FILE *sf = fopen(strips.c_str(), "wb");
+            check(sf, "strip fixture file");
+            auto *mux = MP4E_open(0, 0, sf, [](int64_t off, const void *data, size_t size, void *c) -> int {
+                FILE *file = static_cast<FILE *>(c);
+                return fseeko(file, off, SEEK_SET) || fwrite(data, 1, size, file) != size;
+            });
+            mp4_h26x_writer_t w0{}, w1{};
+            check(mp4_h26x_write_init(&w0, mux, 64, 64, 1) == 0, "strip fixture track 0");
+            check(mp4_h26x_write_init(&w1, mux, 64, 32, 1) == 0, "strip fixture track 1");
+            for (const auto &p : recording_ps) {
+                check(mp4_h26x_write_nal(&w0, p.data(), p.size(), 1500) == 0, "strip fixture track 0 parameters");
+                check(mp4_h26x_write_nal(&w1, p.data(), p.size(), 1500) == 0, "strip fixture track 1 parameters");
+            }
+            for (unsigned i = 0; i < recording_frames.size(); ++i)
+                check(mp4_h26x_write_nal(&w0, recording_frames[i].data(), recording_frames[i].size(), 1500) == 0,
+                      "strip fixture track 0 sample");
+            const unsigned durations1[7] = {1500, 1500, 1500, 3000, 1500, 1500, 1500};
+            const unsigned frames1[7] = {0, 1, 2, 3, 5, 6, 7};
+            for (unsigned i = 0; i < 7; ++i)
+                check(mp4_h26x_write_nal(&w1, recording_frames[frames1[i]].data(), recording_frames[frames1[i]].size(),
+                                         durations1[i]) == 0,
+                      "strip fixture track 1 sample");
+            MP4E_set_text_comment(mux, "kestrel strip tracks: one HEVC track per strip, top to bottom; "
+                                       "track_order=0,1; start_us=1000000,1016667");
+            check(MP4E_close(mux) == 0, "strip fixture finalize");
+            mp4_h26x_write_close(&w0);
+            mp4_h26x_write_close(&w1);
+            fclose(sf);
+        }
+        {
+            dvr::ExportSource multi(strips, dvr::ExportSource::Mode::Multi);
+            check(multi.track_count() == 2, "multi-track count");
+            check(multi.track(0).width == 64 && multi.track(0).height == 64 && multi.track(0).count == 8,
+                  "multi-track track 0");
+            check(multi.track(1).width == 64 && multi.track(1).height == 32 && multi.track(1).count == 7,
+                  "multi-track track 1");
+            check(multi.track(1).parameters.size() == 3, "multi-track track 1 parameters");
+            const auto t1 = multi.timestamps_us(1);
+            check(t1.size() == 7 && t1[0] == 0 && t1[1] == 16666 && t1[2] == 33333 && t1[3] == 50000 &&
+                      t1[4] == 83333 && t1[5] == 100000 && t1[6] == 116666,
+                  "multi-track dropped picture is a 2x gap, not a renumbered index");
+            auto s = multi.track_sample(1, 4);
+            check(s.us == 83333 && s.ticks == 1500, "multi-track sample time and duration");
+            check(multi.width == 64 && multi.height == 64 && multi.count == 8,
+                  "multi-track public fields describe track 0");
+            bool rejected = false;
+            try {
+                dvr::ExportSource bad(strips);
+            } catch (...) {
+                rejected = true;
+            }
+            check(rejected, "single-track source rejects a strip-tracks file");
+            rejected = false;
+            try {
+                dvr::ExportSource bad(input, dvr::ExportSource::Mode::Multi);
+            } catch (...) {
+                rejected = true;
+            }
+            check(rejected, "multi-track source rejects a whole-picture file");
+        }
+        check(dvr_lib::is_strip_tracks(strips) && !dvr_lib::is_strip_tracks(input),
+              "strip-tracks detection reads the file comment");
+        {
+            dvr_lib::StripTrackInfo info;
+            check(dvr_lib::strip_track_info(strips, info), "strip track layout parsed");
+            check(info.track_order.size() == 2 && info.track_order[0] == 0 && info.track_order[1] == 1,
+                  "strip track order parsed");
+            check(info.start_us.size() == 2 && info.start_us[0] == 1000000 && info.start_us[1] == 1016667,
+                  "strip track start stamps parsed");
+            dvr_lib::StripTrackInfo none;
+            check(!dvr_lib::strip_track_info(input, none), "whole-picture file has no strip layout");
+        }
+        {
+            // The pairing plan, from the absolute capture times: track 1
+            // starts a capture in, drops the capture after its fourth sample,
+            // and runs one capture past track 0. Nine pictures: the first
+            // holds no second strip (the combiner skips it), the fifth holds
+            // no second strip (a dropped picture), the last holds the first.
+            dvr::ExportSource multi(strips, dvr::ExportSource::Mode::Multi);
+            dvr_lib::StripTrackInfo info;
+            check(dvr_lib::strip_track_info(strips, info), "strip layout for plan");
+            std::vector<std::vector<uint64_t>> stamps(2);
+            for (unsigned k = 0; k < 2; ++k) {
+                auto rel = multi.timestamps_us(k);
+                for (uint64_t t : rel) stamps[k].push_back(info.start_us[k] + t);
+            }
+            const auto plan = dvr::combine_plan(stamps);
+            check(plan.size() == 9, "plan has a picture for every capture any strip has");
+            const int want[9][2] = {{0, -1}, {1, 0}, {2, 1}, {3, 2}, {4, 3}, {5, -1}, {6, 4}, {7, 5}, {-1, 6}};
+            for (size_t i = 0; i < plan.size(); ++i) {
+                check(plan[i].sample.size() == 2 && plan[i].sample[0] == want[i][0] &&
+                          plan[i].sample[1] == want[i][1],
+                      "plan pairs strips by capture time, holding a missing strip");
+                check(plan[i].ticks == 1500, "plan durations stay on the nominal grid");
+            }
+            check(plan[0].us == 1000000 && plan[8].us == 1133333, "plan pictures are in time order");
+        }
+        {
+            // The plan on its own: aligned tracks pair by index, a strip 2 ms
+            // adrift still pairs (within the 6 ms window), and two captures
+            // 16.7 ms apart never merge into one picture.
+            const auto aligned = dvr::combine_plan({{0, 16666, 33333}, {0, 16666, 33333}});
+            check(aligned.size() == 3 && aligned[1].sample[0] == 1 && aligned[1].sample[1] == 1,
+                  "aligned plan pairs by index");
+            const auto drifted = dvr::combine_plan({{0, 16666, 33333}, {2000, 18666, 35333}});
+            check(drifted.size() == 3 && drifted[1].sample[0] == 1 && drifted[1].sample[1] == 1,
+                  "drifted plan still pairs one capture's strips");
+            const auto empty = dvr::combine_plan({});
+            check(empty.empty(), "empty plan");
+            const auto single = dvr::combine_plan({{5000000}});
+            check(single.size() == 1 && single[0].ticks == 1500, "single-picture plan lasts a frame");
         }
         {
             std::ifstream in(input, std::ios::binary);
