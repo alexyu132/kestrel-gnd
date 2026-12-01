@@ -29,6 +29,22 @@ inline std::string telemetry_path(const std::string& video) { return video + ".t
 // that was cut short and has no readable length).
 double mp4_duration(const std::string& path);
 
+// A strip-tracks recording (DVR > Stream Mode > STRIP TRACKS): one .mp4 with
+// one HEVC track per strip. Its comment names the layout; this reads it by
+// box headers, without opening the demuxer.
+bool is_strip_tracks(const std::string& path);
+
+// The comment's per-track layout: which strip each file track is (a track
+// made late is out of strip order), and each track's first sample's capture
+// time in microseconds - the anchor that pairs strips by capture instead of
+// by index. False when the file is not strip-tracks, or predates the layout
+// (then the caller pairs by index, in file order, with zero starts).
+struct StripTrackInfo {
+    std::vector<unsigned> track_order;  // file track -> strip index
+    std::vector<uint64_t> start_us;     // file track -> first sample's capture time
+};
+bool strip_track_info(const std::string& path, StripTrackInfo& info);
+
 // Make a thumbnail of a recording in the background, if it has none yet. A
 // no-op for one that is queued or being made.
 void request_thumbnail(const std::string& name);

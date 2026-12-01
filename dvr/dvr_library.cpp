@@ -2,6 +2,8 @@
 #include "base/shell.hpp"
 
 #include <cerrno>
+#include <cctype>
+#include <cstdlib>
 #include <dirent.h>
 #include <fcntl.h>
 #include <pthread.h>
@@ -139,6 +141,63 @@ double last_fragment_end(int fd, uint64_t file_size, uint32_t scale, uint32_t tr
     return -1;
 }
 
+// The file's ©cmt comment text, or empty: moov > udta > meta > ilst > ©cmt >
+// data, where the text follows 8 bytes (type, lang) and ends at a NUL. Read
+// by box headers only; a long recording's moov is megabytes.
+std::string read_comment(const std::string& path) {
+    const int fd = open(path.c_str(), O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return {};
+    struct stat st{};
+    if (fstat(fd, &st) || st.st_size < 16) { close(fd); return {}; }
+    std::string comment;
+    each_box_at(fd, 0, uint64_t(st.st_size), [&](const uint8_t* type, uint64_t bo, uint64_t bn) {
+        if (!comment.empty() || memcmp(type, "moov", 4) != 0) return;
+        each_box_at(fd, bo, bo + bn, [&](const uint8_t* type, uint64_t bo, uint64_t bn) {
+            if (!comment.empty() || memcmp(type, "udta", 4) != 0) return;
+            each_box_at(fd, bo, bo + bn, [&](const uint8_t* type, uint64_t bo, uint64_t bn) {
+                if (!comment.empty() || memcmp(type, "meta", 4) != 0) return;
+                // A full box: 4 bytes of version/flags before its children.
+                each_box_at(fd, bo + 4, bo + bn, [&](const uint8_t* type, uint64_t bo, uint64_t bn) {
+                    if (!comment.empty() || memcmp(type, "ilst", 4) != 0) return;
+                    each_box_at(fd, bo, bo + bn, [&](const uint8_t* type, uint64_t bo, uint64_t bn) {
+                        if (!comment.empty() || memcmp(type, "\xa9" "cmt", 4) != 0) return;
+                        each_box_at(fd, bo, bo + bn, [&](const uint8_t* type, uint64_t bo, uint64_t bn) {
+                            if (!comment.empty() || memcmp(type, "data", 4) != 0) return;
+                            const std::vector<uint8_t> b = read_body(fd, bo + 8, bn > 8 ? bn - 8 : 0, 512);
+                            if (b.empty()) return;
+                            const char* text = reinterpret_cast<const char*>(b.data());
+                            comment.assign(text, strnlen(text, b.size()));
+                        });
+                    });
+                });
+            });
+        });
+    });
+    close(fd);
+    return comment;
+}
+
+// A comma list of plain numbers after a key ("track_order=0,1,2,3"): false
+// when the key is absent, a value is not a number, or the list is empty.
+bool parse_list(const std::string& comment, const char* key, std::vector<uint64_t>& out) {
+    const std::string k = std::string(key) + "=";
+    const size_t at = comment.find(k);
+    if (at == std::string::npos) return false;
+    size_t p = at + k.size();
+    out.clear();
+    while (p < comment.size()) {
+        size_t end = p;
+        while (end < comment.size() && isdigit((unsigned char)comment[end])) ++end;
+        if (end == p) return false;
+        const uint64_t v = strtoull(comment.substr(p, end - p).c_str(), nullptr, 10);
+        if (v >= (uint64_t(1) << 62)) return false;
+        out.push_back(v);
+        p = end;
+        if (p < comment.size() && comment[p] == ',') { ++p; continue; }
+        break;
+    }
+    return !out.empty();
+}
 
 } // namespace
 
@@ -213,6 +272,30 @@ double mp4_duration(const std::string& path) {
     }
     close(fd);
     return secs;
+}
+
+// ---- strip-tracks -----------------------------------------------------------
+//
+// A strip-tracks recording's comment names its layout; the combine pairs
+// strips by capture from it. The prefix is the whole detection: a file that
+// predates the layout lists (same prefix, no lists) still reads as
+// strip-tracks, and pairs by index with zero starts.
+
+bool is_strip_tracks(const std::string& path) {
+    return read_comment(path).compare(0, 21, "kestrel strip tracks:") == 0;
+}
+
+bool strip_track_info(const std::string& path, StripTrackInfo& info) {
+    const std::string comment = read_comment(path);
+    if (comment.compare(0, 21, "kestrel strip tracks:") != 0) return false;
+    std::vector<uint64_t> order, starts;
+    if (!parse_list(comment, "track_order", order) || !parse_list(comment, "start_us", starts)) return false;
+    if (order.size() != starts.size()) return false;
+    info.track_order.clear();
+    info.start_us.clear();
+    for (uint64_t v : order) info.track_order.push_back(unsigned(v));
+    info.start_us = starts;
+    return true;
 }
 
 // ---- thumbnails -----------------------------------------------------------------

@@ -110,6 +110,13 @@ void StreamRecorder::run() {
     bool any_sample = false;         // any sample written to any track
     bool strip_late_warned = false;  // a track made after samples were written
     bool strip_drop_warned = false;  // strip pictures dropped on a mid-recording mode change
+    // The strip tracks' layout for whatever reads the file later: which strip
+    // each file track is (a track made late is out of strip order), and each
+    // track's first written sample's capture time - the anchor the combine
+    // pairs strips by, instead of by index. Written into the file's comment
+    // at close; a track with no samples keeps 0 and is refused by the reader.
+    std::vector<uint64_t> strip_first_us(kMaxStrips, 0);
+    std::vector<int> strip_track_order;
     // Ready: 64 MiB free, or that much to be had from the oldest finished
     // recordings, which REC start and the writer clear (purge_oldest_recordings)
     // as the VRX Pro does - a full card of old clips must not refuse REC.
@@ -163,6 +170,11 @@ void StreamRecorder::run() {
         if(rc!=MP4E_STATUS_OK && rc!=MP4E_STATUS_BAD_ARGUMENTS) throw std::runtime_error("Recording write failed");
         if(rc==MP4E_STATUS_OK){
             any_sample=true;
+            // The first sample actually in the file anchors this track's
+            // timeline: its timestamp 0 is this capture, not the recording's
+            // start (a strip whose first picture was dropped in flight, or
+            // whose writer was made late, starts a capture or more in).
+            if(!strip_first_us[k]) strip_first_us[k]=h.us;
             if(k==0){telemetry_.append(ticks*1000000/90000,h.telemetry);ticks+=d;}
             else ++strip_other_written;
         } else if(k==0) {std::lock_guard<std::mutex> lock(mutex_);state_.frames=--frames;++state_.dropped;}
@@ -199,6 +211,7 @@ void StreamRecorder::run() {
         int w=0,h=0;stream_size_for(strip_params[k],w,h);
         if(mp4_h26x_write_init(&strip_video[k],mux,w,h,codec_==VideoCodec::H265)!=MP4E_STATUS_OK) return false;
         strip_ready[k]=true;
+        strip_track_order.push_back(k);
         if(any_sample && !strip_late_warned) {
             strip_late_warned=true;
             printf("DVR: strip %d's track made after samples were written - track order is by arrival, not strip order (see the strip-tracks note)\n",k);
@@ -224,6 +237,17 @@ void StreamRecorder::run() {
         set_active(std::string());
         if(fd>=0)telemetry_.finish();
         {std::lock_guard<std::mutex> lock(mutex_);state_.recording=false;state_.finishing=fd>=0;}
+        // The strip tracks' layout, for the combine and whatever else reads
+        // the file: which strip each file track is, and each track's first
+        // sample's capture time. The comment is replaced, not appended: the
+        // one set at Start only names the layout.
+        if(mux && strip_latched && !strip_track_order.empty()) {
+            std::string comment="kestrel strip tracks: one HEVC track per strip, top to bottom; track_order=";
+            for(size_t j=0;j<strip_track_order.size();++j) {if(j)comment+=',';comment+=std::to_string(strip_track_order[j]);}
+            comment+="; start_us=";
+            for(size_t j=0;j<strip_track_order.size();++j) {if(j)comment+=',';comment+=std::to_string(strip_first_us[strip_track_order[j]]);}
+            MP4E_set_text_comment(mux,comment.c_str());
+        }
         if(mux) {
             MP4E_close(mux);
             mp4_h26x_write_close(&video);
@@ -241,6 +265,8 @@ void StreamRecorder::run() {
         {std::lock_guard<std::mutex> lock(mutex_);state_.finishing=false;}
         strip_latched=false;strip_other_written=0;any_sample=false;strip_late_warned=false;
         strip_drop_warned=false;
+        strip_first_us.assign(kMaxStrips,0);
+        strip_track_order.clear();
         strip_ready.assign(kMaxStrips,false);
         // The stored parameter sets stay, as params does: the sinks only send
         // them when they change, and the next recording sizes its tracks from
