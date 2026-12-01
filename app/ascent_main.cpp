@@ -19,6 +19,7 @@
 #include "hud/lvgl/receiver_controls.hpp"
 #include "ascent_menu.hpp"
 #include "dvr/dvr_sink.hpp"
+#include "dvr/dvr_strip_sink.hpp"
 #include "dvr/stream_recorder.hpp"
 #include "dvr/thumbnails.hpp"
 #include "app/recorded_hud.hpp"
@@ -267,6 +268,7 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
         receiver.decoder=source_decoder;
         if(o.recordings.empty()) o.recordings=settings.get(dvr::setting::dvr_dir);
         dvr::StreamRecorder recorder(o.recordings,codec,1920,1080,60);
+        recorder.set_strip_mode(settings.get(dvr::setting::dvr_strip_tracks));
         dvr::StreamPlayer player(o.recordings,{
             [&](bool playing){thumbnails.cancel();preview_sink->playback_floor=0;receiver.screen->hold_video(playing);source_decoder->playback(playing);},
             [&]{return source_decoder->playback_ready();},
@@ -277,9 +279,21 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
             [&](const std::string& name){thumbnails.arm(name,kestrel_ui::monotonic_us());},
             [&](uint64_t pts){preview_sink->playback_floor=pts;source_decoder->restart_playback();},
             [&]{return preview_sink->decoded_pts.load();}});
-        DvrSink recording_sink(codec,recorder);
+        // The whole-picture recording's sink. In strip-tracks mode it takes
+        // nothing and asks for no whole pictures (its strip_tracks check),
+        // so the air unit stays on strips while REC runs.
+        DvrSink recording_sink(codec,recorder,{},[&]{return settings.get(dvr::setting::dvr_strip_tracks);});
+        // One strip's recording per strip, on that strip's VideoOut: each
+        // strip to its own track of the one .mp4, in strip order.
+        dvr::StripDvrSink strip_sinks[4]{
+            {codec,recorder,0,[&]{return settings.get(dvr::setting::dvr_strip_tracks);}},
+            {codec,recorder,1,[&]{return settings.get(dvr::setting::dvr_strip_tracks);}},
+            {codec,recorder,2,[&]{return settings.get(dvr::setting::dvr_strip_tracks);}},
+            {codec,recorder,3,[&]{return settings.get(dvr::setting::dvr_strip_tracks);}},
+        };
         Ar8030Link link(radio_model, o.link, settings, codec, receiver.decoder, &stop);
         link.add_video_sink(&recording_sink);
+        for(int k=0;k<4;++k) link.set_strip_sink(k,&strip_sinks[k]);
         // Strips (kestrel-air's, the P1's): each decoded by a Wave5 decoder of
         // its own straight into its rows of the whole picture (fpvOS kernel
         // patch 0037), the live decoder letting go of the hardware meanwhile.
@@ -427,6 +441,23 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
                 receiver.screen->set_beam_race(on);
                 return std::string(on ? "Beam racing on" : "Beam racing off");
             }
+            if(id=="dvr_mode") {
+                const bool on = value != 0;
+                // The mode is a between-recordings setting: flipping it while
+                // one runs would switch the air unit off the recording's
+                // picture source at once (DvrSink::needs_stream), while the
+                // recorder stays latched to the old mode - the recording
+                // would stall. Refuse it instead of breaking the run.
+                if(recorder.is_recording() || recorder.state().finishing)
+                    throw std::runtime_error("Stop the recording first - the mode takes effect at the next recording");
+                if(on && settings.get(radio::setting::ar8030_strips) < 2)
+                    throw std::runtime_error("Set VIDEO > Strips to 2 or more first");
+                settings.set(dvr::setting::dvr_strip_tracks, on);
+                settings.flush();
+                recorder.set_strip_mode(on);
+                return std::string(on ? "Strip-tracks recording on - takes effect at the next recording"
+                                      : "Whole-picture recording on - takes effect at the next recording");
+            }
             if(id=="format_card") {
                 if(formatting) throw std::runtime_error("Formatting; the receiver restarts when it is done");
                 if(recorder.is_recording() || recorder.state().finishing || player.state().busy || player.state().deleting)
@@ -460,6 +491,9 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
                     throw std::runtime_error("Keep or revert the new screen mode first");
                 if(!recorder.is_recording() && (player.state().busy || !model.backend.media.video_fresh(kestrel_ui::monotonic_us()) || !recorder.state().storage_ready))
                     throw std::runtime_error("Recording needs live video and writable storage");
+                // The mode as the settings hold it now (a hand-edited file
+                // included): the recorder latches it when this starts.
+                recorder.set_strip_mode(settings.get(dvr::setting::dvr_strip_tracks));
                 recorder.toggle(); return std::string("Recording change requested");
             }
             if(id.compare(0,5,"play:")==0) {
@@ -678,6 +712,11 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
             beam_control.value=settings.get(display::setting::beam_race);
             beam_control.text=beam_control.value ? "ON" : "OFF";
             beam_control.choices={{0,"OFF"},{1,"ON"}};
+            auto& dvr_mode_control=model.backend.controls["dvr_mode"];
+            dvr_mode_control={}; dvr_mode_control.known=true; dvr_mode_control.enabled=true;
+            dvr_mode_control.value=settings.get(dvr::setting::dvr_strip_tracks) ? 1 : 0;
+            dvr_mode_control.text=dvr_mode_control.value ? "STRIP TRACKS" : "WHOLE PICTURE";
+            dvr_mode_control.choices={{0,"WHOLE PICTURE"},{1,"STRIP TRACKS"}};
 
             const auto exporting=exporter->state();
             model.backend.export_busy=exporting.busy;model.backend.export_percent=exporting.percent;

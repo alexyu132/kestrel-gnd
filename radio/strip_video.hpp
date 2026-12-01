@@ -30,6 +30,10 @@ public:
     // One NAL of video, as VideoOut::nal takes it; hdr says which strip
     // (idx) of which picture, and whether it is the picture's last.
     bool nal(const uint8_t* nal, size_t len, uint64_t recv_us, VideoOut::SliceHeader& hdr);
+    // A strip's recorder (dvr/dvr_strip_sink.hpp), one per strip: attached to
+    // the strip's VideoOut when it is made, or at once if it already is. A
+    // sink takes nothing unless strip-tracks recording is on.
+    void set_strip_sink(int k, bus::VideoSink* s);
     void end_of_read();
     void drop_picture();
     // The air unit sends whole pictures again: the picture being joined goes,
@@ -77,6 +81,7 @@ private:
     std::unique_ptr<hal::StripJoiner> joiner_;
     std::atomic<bool> stop_{false};
     Strip strip_[kMax];
+    bus::VideoSink* strip_sinks_[kMax] = {};   // one recorder per strip, or null
     std::atomic<int> n_{0};          // strips a picture has (the last one's index + 1)
     int64_t pic_ = -1;               // the picture number, counted on from the header's 16 bits
     // The picture's capture, timed for its first strip to arrive, for the rest.

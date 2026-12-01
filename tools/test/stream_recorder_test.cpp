@@ -1,5 +1,6 @@
 #include "dvr/stream_recorder.hpp"
 #include "dvr/dvr_sink.hpp"
+#include "dvr/dvr_strip_sink.hpp"
 #include "dvr/dvr_library.hpp"
 #include "dvr/writer.hpp"
 #include "third_party/minimp4.h"
@@ -63,6 +64,65 @@ int main(int argc,char** argv) {
         check(before>.51 && before<.52 && after>.016 && after<.018,"The picture before a gap holds through it, the one after does not");
         MP4D_close(&gm);fclose(g);
         check(std::filesystem::path(files[0]).filename().string().rfind("fpvOS_",0)==0,"Recordings take the VRX Pro's names");
+    }
+    // Strip tracks: one file, one HEVC track per strip, each with its own
+    // parameter sets and pictures, in step by capture time. The two tracks
+    // share the fixture's parameter sets here (same 64x64 SPS); on the
+    // device each strip's own SPS sizes its track.
+    {
+        dvr::StreamRecorder rec(dir,VideoCodec::H265,64,64,60);
+        rec.set_strip_mode(true);
+        rec.set_parameter_sets_track(0,recording_ps);
+        rec.set_parameter_sets_track(1,recording_ps);
+        rec.toggle();wait([&]{return rec.state().recording;});
+        for(size_t i=0;i<recording_frames.size();++i) {
+            rec.feed_track(0,std::make_shared<std::vector<uint8_t>>(recording_frames[i]),1000000+i*16667);
+            rec.feed_track(1,std::make_shared<std::vector<uint8_t>>(recording_frames[i]),1000000+i*16667);
+        }
+        wait([&]{return rec.state().frames==recording_frames.size();});
+        files.push_back(rec.state().file); rec.stop();
+        wait([&]{const auto s=rec.state();return !s.recording && !s.finishing;});
+        check(rec.state().error.empty(),"Strip recording has no error");
+        FILE* file=fopen(files.back().c_str(),"rb");check(file,"Strip recording exists");
+        fseek(file,0,SEEK_END);const auto size=ftell(file);
+        MP4D_demux_t mp4{};
+        check(MP4D_open(&mp4,[](int64_t off,void* buf,size_t n,void* ctx)->int {FILE* f=static_cast<FILE*>(ctx);return fseek(f,off,SEEK_SET)||fread(buf,1,n,f)!=n;},file,size),"Strip recording can be demuxed");
+        check(mp4.track_count==2,"One file, one track per strip");
+        check(mp4.track[0].sample_count==8 && mp4.track[1].sample_count==8,"Every strip picture retained on its track");
+        check(mp4.track[0].SampleDescription.video.width==64 && mp4.track[0].SampleDescription.video.height==64 &&
+              mp4.track[1].SampleDescription.video.width==64 && mp4.track[1].SampleDescription.video.height==64,"Each track sized by its own parameter sets");
+        check(mp4.track[0].timestamp_count==8 && mp4.track[1].timestamp_count==8,"Each track timed on its own");
+        const unsigned scale0=mp4.track[0].timescale?mp4.track[0].timescale:90000;
+        const unsigned scale1=mp4.track[1].timescale?mp4.track[1].timescale:90000;
+        check(double(mp4.track[0].duration[0])/scale0>.016 && double(mp4.track[0].duration[0])/scale0<.018 &&
+              double(mp4.track[1].duration[0])/scale1>.016 && double(mp4.track[1].duration[0])/scale1<.018,"Both tracks run at the capture rate");
+        check(mp4.track[0].timestamp[0]==mp4.track[1].timestamp[0],"The strips of one picture share a time");
+        MP4D_close(&mp4);fclose(file);
+    }
+    // Strip pictures in a whole-picture recording are dropped, never merged
+    // into the whole track.
+    {
+        dvr::StreamRecorder rec(dir,VideoCodec::H265,64,64,60);
+        rec.set_parameter_sets(recording_ps);
+        rec.toggle();wait([&]{return rec.state().recording;});
+        rec.feed_track(0,std::make_shared<std::vector<uint8_t>>(recording_frames[0]),1000000);
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        check(rec.state().frames==0 && rec.state().dropped>=1,"Strip pictures do not enter a whole-picture recording");
+        rec.stop();wait([&]{const auto s=rec.state();return !s.recording && !s.finishing;});
+    }
+    // A strip sink asks for a keyframe and never starts its track on P frames.
+    {
+        dvr::StreamRecorder rec(dir,VideoCodec::H265,64,64,60);
+        rec.set_strip_mode(true);
+        dvr::StripDvrSink sink(VideoCodec::H265,rec,0,[]{return true;});
+        sink.on_parameter_sets(recording_ps);
+        std::vector<uint8_t> memory(16*1024);bus::PicturePool pool(memory.data(),16,1024,0);
+        auto send=[&](size_t i) {auto p=pool.acquire();check(bool(p),"Picture pool available");
+            std::memcpy(p->data(),recording_frames[i].data(),recording_frames[i].size());p->len=recording_frames[i].size();p->pts=2000000+i*16667;p->whole=1;sink.on_picture(p);};
+        rec.toggle();wait([&]{return rec.state().recording;});send(1);
+        wait([&]{return sink.take_keyframe_request();});check(rec.state().frames==0,"Strip P frames wait for random access");
+        send(0);wait([&]{return rec.state().frames==1;});files.push_back(rec.state().file);
+        rec.stop();wait([&]{const auto s=rec.state();return !s.recording && !s.finishing;});
     }
     {
         dvr::StreamRecorder missing(std::string(dir)+"/missing",VideoCodec::H265,64,64,60);

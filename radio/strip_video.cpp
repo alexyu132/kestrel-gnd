@@ -41,6 +41,7 @@ bool StripVideo::make_strip(int k) {
     s.dec = std::shared_ptr<Vdec>(std::move(dec));
     s.src.reset(new Src(*this, k));
     s.out.reset(new VideoOut(tags[k], codec_, s.dec, decode_enabled_, false, model_, *s.src));
+    if (strip_sinks_[k]) s.out->add_sink(strip_sinks_[k]);
     if (s.dec && pthread_create(&s.thread, nullptr, Vdec::run_frame_thread, s.dec.get())) {
         perror("strips: decoder thread");
         s.thread = 0;
@@ -50,6 +51,12 @@ bool StripVideo::make_strip(int k) {
     }
     printf("strips: strip %d decoded on its own%s\n", k, s.dec ? "" : " (decoding off)");
     return true;
+}
+
+void StripVideo::set_strip_sink(int k, bus::VideoSink* s) {
+    if (k < 0 || k >= kMax) return;
+    strip_sinks_[k] = s;
+    if (s && strip_[k].out) strip_[k].out->add_sink(s);
 }
 
 bool StripVideo::nal(const uint8_t* nal, size_t len, uint64_t recv_us, VideoOut::SliceHeader& hdr) {

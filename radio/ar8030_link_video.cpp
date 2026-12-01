@@ -314,8 +314,11 @@ void Ar8030Link::emit_nal(const uint8_t* nal, size_t len) {
     const uint64_t rx_us = read_rx_us ? read_rx_us : now_us();
     if (vstrip_) {
         // A strip: into its own stream (radio/strip_video).
-        if (!strips_ && strips_supported())
+        if (!strips_ && strips_supported()) {
             strips_.reset(new radio::StripVideo(codec, decode_enabled, model_, *this, strip_decoder_, strip_joiner_()));
+            for (int k = 0; k < radio::StripVideo::kMax; ++k)
+                if (strip_sinks_[k]) strips_->set_strip_sink(k, strip_sinks_[k]);
+        }
         if (!strips_ || !strips_->nal(nal, len, rx_us, vhdr_)) return;
     } else if (!video_.nal(nal, len, rx_us, vhdr_)) {
         return;

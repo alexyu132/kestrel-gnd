@@ -65,6 +65,16 @@ void StreamRecorder::enqueue(Item item) {
     queued_+=item.size();queue_.push_back(std::move(item));wake_.notify_one();
 }
 void StreamRecorder::set_parameter_sets(const std::vector<std::vector<uint8_t>>& ps) {Item i;i.kind=Item::Params;i.params=ps;enqueue(std::move(i));}
+void StreamRecorder::set_strip_mode(bool on) {
+    if(strip_mode_.exchange(on)!=on)
+        printf("DVR: strip-tracks recording %s (takes effect at the next recording)\n",on?"on":"off");
+}
+void StreamRecorder::set_parameter_sets_track(int track,const std::vector<std::vector<uint8_t>>& ps) {Item i;i.track=track;i.kind=Item::Params;i.params=ps;enqueue(std::move(i));}
+void StreamRecorder::feed_track(int track,std::shared_ptr<std::vector<uint8_t>> data,uint64_t us) {Item i;i.track=track;i.data=std::move(data);i.us=us;enqueue(std::move(i));}
+void StreamRecorder::feed_track(int track,const bus::PictureRef& p,uint64_t us) {
+    if(p->pool->free_count()<kRecordingPoolReserve) {feed_track(track,std::make_shared<std::vector<uint8_t>>(p->data(),p->data()+p->len),us);return;}
+    Item i;i.track=track;i.picture=p;i.us=us;enqueue(std::move(i));
+}
 void StreamRecorder::feed(std::shared_ptr<std::vector<uint8_t>> data,uint64_t us) {Item i;i.data=std::move(data);i.us=us;enqueue(std::move(i));}
 void StreamRecorder::feed(const bus::PictureRef& p,uint64_t us) {
     if(p->pool->free_count()<kRecordingPoolReserve) {feed(std::make_shared<std::vector<uint8_t>>(p->data(),p->data()+p->len),us);return;}
@@ -82,6 +92,24 @@ void StreamRecorder::run() {
     // where the screen had frozen on the one before it.
     Item held;
     bool have_held=false;
+    // Strip tracks: one writer, one held picture and one parameter set per
+    // strip (track = strip index, top to bottom), in the one .mp4. A strip's
+    // writer is made once its parameter sets are known - their SPS sizes the
+    // track - in strip order at recording start for the tracks whose sets are
+    // already stored; a track whose sets arrive late gets its writer when
+    // they do. Telemetry rides on track 0 only, and state_.frames counts
+    // track 0's pictures, so the numbers still read as pictures.
+    static constexpr int kMaxStrips = 4;
+    std::vector<mp4_h26x_writer_t> strip_video(kMaxStrips);
+    std::vector<bool> strip_ready(kMaxStrips, false);
+    std::vector<std::vector<std::vector<uint8_t>>> strip_params(kMaxStrips);
+    std::vector<Item> strip_held(kMaxStrips);
+    std::vector<bool> strip_have_held(kMaxStrips, false);
+    bool strip_latched = false;      // this recording is strip tracks
+    uint64_t strip_other_written = 0;   // samples written to tracks 1..3
+    bool any_sample = false;         // any sample written to any track
+    bool strip_late_warned = false;  // a track made after samples were written
+    bool strip_drop_warned = false;  // strip pictures dropped on a mid-recording mode change
     // Ready: 64 MiB free, or that much to be had from the oldest finished
     // recordings, which REC start and the writer clear (purge_oldest_recordings)
     // as the VRX Pro does - a full card of old clips must not refuse REC.
@@ -119,18 +147,37 @@ void StreamRecorder::run() {
         const int d=duration(h.us,next_us);
         const int rc=mp4_h26x_write_nal(&video,h.bytes(),int(h.size()),d);
         if(rc!=MP4E_STATUS_OK && rc!=MP4E_STATUS_BAD_ARGUMENTS) throw std::runtime_error("Recording write failed");
-        if(rc==MP4E_STATUS_OK){telemetry_.append(ticks*1000000/90000,h.telemetry);ticks+=d;}
+        if(rc==MP4E_STATUS_OK){any_sample=true;telemetry_.append(ticks*1000000/90000,h.telemetry);ticks+=d;}
         else {std::lock_guard<std::mutex> lock(mutex_);state_.frames=--frames;++state_.dropped;}
+    };
+    // One strip track's held picture out, lasting until that track's next
+    // picture. Track 0 counts as a frame and carries the telemetry, as the
+    // whole-picture track does; the other tracks only count as written.
+    auto put_held_track=[&](int k, uint64_t next_us) {
+        if(k<0 || k>=kMaxStrips || !strip_have_held[k]) return;
+        strip_have_held[k]=false;
+        const Item h=std::move(strip_held[k]);
+        strip_held[k]=Item();
+        const int d=duration(h.us,next_us);
+        const int rc=mp4_h26x_write_nal(&strip_video[k],h.bytes(),int(h.size()),d);
+        if(rc!=MP4E_STATUS_OK && rc!=MP4E_STATUS_BAD_ARGUMENTS) throw std::runtime_error("Recording write failed");
+        if(rc==MP4E_STATUS_OK){
+            any_sample=true;
+            if(k==0){telemetry_.append(ticks*1000000/90000,h.telemetry);ticks+=d;}
+            else ++strip_other_written;
+        } else if(k==0) {std::lock_guard<std::mutex> lock(mutex_);state_.frames=--frames;++state_.dropped;}
+        else {std::lock_guard<std::mutex> lock(mutex_);++state_.dropped;}
     };
     auto set_active=[&](const std::string& path) {
         std::lock_guard<std::mutex> lock(active_->mutex);
         active_->name=path.empty()?std::string():path.substr(path.find_last_of('/')+1);
     };
-    // The size the stream's SPS gives (HEVC), else the one configured.
-    auto stream_size=[&](int& w,int& h) {
+    // The size a stream's SPS gives (HEVC), else the one configured. A
+    // strip's SPS gives its strip's size, so each track is sized by its own.
+    auto stream_size_for=[&](const std::vector<std::vector<uint8_t>>& ps, int& w,int& h) {
         w=width_;h=height_;
         if(codec_!=VideoCodec::H265) return;
-        for(const auto& p:params) {
+        for(const auto& p:ps) {
             size_t at=0;   // past its start code (Annex-B), if it has one
             if(p.size()>=4 && !p[0] && !p[1] && !p[2] && p[3]==1) at=4;
             else if(p.size()>=3 && !p[0] && !p[1] && p[2]==1) at=3;
@@ -139,21 +186,65 @@ void StreamRecorder::run() {
             if(MP4E_hevc_sps_size(p.data()+at,int(p.size()-at),&sw,&sh)) {w=sw;h=sh;return;}
         }
     };
+    auto stream_size=[&](int& w,int& h) { stream_size_for(params, w, h); };
+    // A strip track's writer, made once its parameter sets are known. The
+    // track is added to the mux in strip order (the writer's init adds it),
+    // so callers create them in index order at recording start; a track made
+    // after samples were written is said loudly - its order in the file is
+    // then by arrival, not strip order.
+    auto make_strip_writer=[&](int k) -> bool {
+        if(k<0 || k>=kMaxStrips) return false;
+        if(strip_ready[k]) return true;
+        if(strip_params[k].empty()) return false;
+        int w=0,h=0;stream_size_for(strip_params[k],w,h);
+        if(mp4_h26x_write_init(&strip_video[k],mux,w,h,codec_==VideoCodec::H265)!=MP4E_STATUS_OK) return false;
+        strip_ready[k]=true;
+        if(any_sample && !strip_late_warned) {
+            strip_late_warned=true;
+            printf("DVR: strip %d's track made after samples were written - track order is by arrival, not strip order (see the strip-tracks note)\n",k);
+        }
+        return true;
+    };
+    // A strip track's parameter sets into its writer, as header() does for
+    // the whole-picture track: its decoder configuration, from its own SPS.
+    auto header_track=[&](int k) {
+        if(!mux || k<0 || k>=kMaxStrips || !strip_ready[k]) return;
+        for(const auto& p:strip_params[k]) if(!p.empty()) {
+            const int rc=mp4_h26x_write_nal(&strip_video[k],p.data(),int(p.size()),nominal);
+            if(rc!=MP4E_STATUS_OK && rc!=MP4E_STATUS_BAD_ARGUMENTS) throw std::runtime_error("Recording parameter sets rejected");
+        }
+    };
     auto close=[&] {
         // The last picture first, nominal: there is no next.
         if(mux) {try{put_held(0);}catch(const std::exception&){}}
         have_held=false;held=Item();
+        if(mux) for(int k=0;k<kMaxStrips;++k) {try{put_held_track(k,0);}catch(const std::exception&){}}
+        strip_have_held.assign(kMaxStrips,false);
+        for(int k=0;k<kMaxStrips;++k) strip_held[k]=Item();
         set_active(std::string());
         if(fd>=0)telemetry_.finish();
         {std::lock_guard<std::mutex> lock(mutex_);state_.recording=false;state_.finishing=fd>=0;}
-        if(mux) {MP4E_close(mux);mp4_h26x_write_close(&video);mux=nullptr;}
+        if(mux) {
+            MP4E_close(mux);
+            mp4_h26x_write_close(&video);
+            for(auto& w:strip_video) mp4_h26x_write_close(&w);
+            mux=nullptr;
+        }
         if(writer && !writer->finish()) {
             std::lock_guard<std::mutex> lock(mutex_);state_.error="Recording storage write failed";
         }
         writer.reset();
         if(fd>=0) {::close(fd);fd=-1;}
-        if(!frames && !file.empty()) unlink(file.c_str());
+        // A strip recording counts only its track 0 in frames; the other
+        // tracks' samples keep the file too.
+        if(!frames && !strip_other_written && !file.empty()) unlink(file.c_str());
         {std::lock_guard<std::mutex> lock(mutex_);state_.finishing=false;}
+        strip_latched=false;strip_other_written=0;any_sample=false;strip_late_warned=false;
+        strip_drop_warned=false;
+        strip_ready.assign(kMaxStrips,false);
+        // The stored parameter sets stay, as params does: the sinks only send
+        // them when they change, and the next recording sizes its tracks from
+        // the sets stored here.
     };
     auto header=[&] {
         if(mux) for(const auto& p:params) if(!p.empty()) {
@@ -181,7 +272,14 @@ void StreamRecorder::run() {
                 if(mux && !state().storage_ready) throw std::runtime_error("Recording storage full or unavailable");
             }
             if(item.kind==Item::Stop) {close();continue;}
-            if(item.kind==Item::Params) {params=std::move(item.params);header();continue;}
+            if(item.kind==Item::Params) {
+                if(item.track>=0 && item.track<kMaxStrips) {
+                    strip_params[item.track]=std::move(item.params);
+                    if(mux && strip_latched && make_strip_writer(item.track)) header_track(item.track);
+                    continue;
+                }
+                params=std::move(item.params);header();continue;
+            }
             if(item.kind==Item::Start) {
                 close(); frames=0;ticks=0;file.clear(); video={};
                 {std::lock_guard<std::mutex> lock(mutex_);state_.error.clear();state_.frames=state_.dropped=0;}
@@ -216,13 +314,46 @@ void StreamRecorder::run() {
                 mux=MP4E_open(0,1,writer.get(),[](int64_t off,const void* p,size_t n,void* w){return static_cast<DvrWriter*>(w)->write(off,p,n);});
                 if(!mux) throw std::runtime_error("Cannot open MP4 writer");
                 MP4E_set_finalize(mux);MP4E_set_full_frame_rate(mux);
-                int w=0,h=0;stream_size(w,h);
-                if(mp4_h26x_write_init(&video,mux,w,h,codec_==VideoCodec::H265)!=MP4E_STATUS_OK) throw std::runtime_error("Cannot initialize MP4 track");
-                header();
+                // The mode is latched here, never mid-recording: a change
+                // while one runs waits for the next.
+                strip_latched = strip_mode_.load();
+                if(strip_latched) {
+                    // One track per strip, in strip order, in this one file.
+                    // The comment names the layout for whatever reads it
+                    // later: the gallery and the player take track 0 only.
+                    MP4E_set_text_comment(mux, "kestrel strip tracks: one HEVC track per strip, top to bottom");
+                    for(int k=0;k<kMaxStrips;++k) if(make_strip_writer(k)) header_track(k);
+                    printf("DVR: strip-tracks recording to %s - beam racing and slicing stay on\n",file.c_str());
+                } else {
+                    int w=0,h=0;stream_size(w,h);
+                    if(mp4_h26x_write_init(&video,mux,w,h,codec_==VideoCodec::H265)!=MP4E_STATUS_OK) throw std::runtime_error("Cannot initialize MP4 track");
+                    header();
+                }
                 {std::lock_guard<std::mutex> lock(mutex_);state_.recording=true;state_.file=file;}
                 continue;
             }
             if(!mux) continue;
+            if(item.track>=0) {
+                // A strip picture. In a whole-picture recording one cannot
+                // arrive (the sink only feeds while strip mode is on), and a
+                // mode change mid-recording takes effect at the next one, so
+                // it is dropped rather than merged into the whole track.
+                if(!strip_latched) {
+                    if(!strip_drop_warned) {strip_drop_warned=true;printf("DVR: strip pictures dropped - strip mode changed mid-recording, it takes effect at the next one\n");}
+                    std::lock_guard<std::mutex> lock(mutex_);++state_.dropped;
+                    continue;
+                }
+                const int k=item.track;
+                if(!make_strip_writer(k)) {   // no parameter sets yet: not writable
+                    std::lock_guard<std::mutex> lock(mutex_);++state_.dropped;
+                    continue;
+                }
+                put_held_track(k,item.us);
+                strip_held[k]=std::move(item);
+                strip_have_held[k]=true;
+                if(k==0) {std::lock_guard<std::mutex> lock(mutex_);state_.frames=++frames;}
+                continue;
+            }
             put_held(item.us);
             held=std::move(item);
             have_held=true;

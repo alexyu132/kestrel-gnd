@@ -21,7 +21,11 @@ class DvrSink : public bus::VideoSink {
 public:
     // screen_rec: whether REC records the screen (DVR > Source SCREEN) - then
     // the screen recorder has the pictures, and this sink takes none.
-    DvrSink(VideoCodec codec, RecordingTarget& target, std::function<bool()> screen_rec = {});
+    // strip_tracks: whether REC records the strips as their own MP4 tracks
+    // (DVR > Stream Mode STRIP TRACKS) - then the strips stay on and this
+    // sink takes none either, so it must not ask for whole pictures.
+    DvrSink(VideoCodec codec, RecordingTarget& target, std::function<bool()> screen_rec = {},
+            std::function<bool()> strip_tracks = {});
     ~DvrSink() override;
     DvrSink(const DvrSink&) = delete;
     DvrSink& operator=(const DvrSink&) = delete;
@@ -31,8 +35,13 @@ public:
     void on_parameter_sets(const std::vector<std::vector<uint8_t>>& ps) override;
     // A recording waiting for its keyframe: the radio asks the air unit.
     bool take_keyframe_request() override { return keyframe_wanted_.exchange(false); }
-    // A recording of the stream (not the screen) is running.
-    bool needs_stream() const override { return target_.is_recording() && !(screen_rec_ && screen_rec_()); }
+    // A recording of the stream (not the screen) is running. Not while the
+    // strips are being recorded as tracks: there is no whole-picture stream
+    // to ask for, and asking would switch the air unit off the strips.
+    bool needs_stream() const override {
+        return target_.is_recording() && !(screen_rec_ && screen_rec_()) &&
+               !(strip_tracks_ && strip_tracks_());
+    }
 
 private:
     using ParamSets = std::shared_ptr<const std::vector<std::vector<uint8_t>>>;
@@ -60,6 +69,7 @@ private:
     RecordingTarget& target_;
     uint64_t session_ = 0;
     std::function<bool()> screen_rec_;
+    std::function<bool()> strip_tracks_;
     bool keyed_ = false;            // the recording running has had its keyframe
     bool rec_was_ = false;          // a recording was running at the last picture
     HevcRepair repair_;             // its lost pictures and slices replaced by copies

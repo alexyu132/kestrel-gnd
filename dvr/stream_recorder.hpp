@@ -32,6 +32,13 @@ public:
     void set_parameter_sets(const std::vector<std::vector<uint8_t>>&) override;
     void feed(std::shared_ptr<std::vector<uint8_t>>,uint64_t us) override;
     void feed(const bus::PictureRef&,uint64_t us) override;
+    // Strip tracks (dvr/dvr_strip_sink.hpp): one picture per strip, its own
+    // track in the one .mp4. set_strip_mode latches at the next recording
+    // start; a change mid-recording waits for the one after it.
+    void set_strip_mode(bool on);
+    void set_parameter_sets_track(int track,const std::vector<std::vector<uint8_t>>&) override;
+    void feed_track(int track,std::shared_ptr<std::vector<uint8_t>>,uint64_t us) override;
+    void feed_track(int track,const bus::PictureRef&,uint64_t us) override;
 private:
     struct Item {
         enum Kind {Start,Stop,Params,Frame} kind=Frame;
@@ -39,6 +46,10 @@ private:
         bus::PictureRef picture;
         std::vector<std::vector<uint8_t>> params;
         uint64_t us=0;
+        // The strip this frame or parameter set belongs to (-1: the whole
+        // picture, the one track). Strips share the queue with whole pictures
+        // and are written in arrival order, so the tracks stay in step.
+        int track=-1;
         std::shared_ptr<const media::TelemetrySample> telemetry;
         size_t size() const {return picture?picture->len:data?data->size():0;}
         const uint8_t* bytes() const {return picture?picture->data():data->data();}
@@ -50,6 +61,9 @@ private:
     const int width_,height_,fps_;
     std::atomic<bool> requested_{false};
     std::atomic<uint64_t> session_{0};
+    // Strip-tracks mode (DVR > Stream Mode STRIP TRACKS), latched by the
+    // worker at the next Start, never mid-recording.
+    std::atomic<bool> strip_mode_{false};
     mutable std::mutex mutex_;
     std::condition_variable wake_;
     std::deque<Item> queue_;

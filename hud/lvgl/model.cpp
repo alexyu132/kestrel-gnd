@@ -203,10 +203,11 @@ std::vector<MenuRow> Model::rows(uint64_t now) const {
             heading("ADVANCED"),
             backend.controls.count("screen_mode") ? unavailable("screen_mode", "Screen Mode", "Select the HDMI output resolution and refresh rate. Confirm the new picture within 15 seconds or it will revert.") : reading("screen_mode", "Screen Mode", screen_mode, "The current HDMI output mode."),
             reading("frame_mode", "Frame Mode", "FULL DECODE", "The decoder receives whole pictures; only complete decoded frames are displayed."),
-            unavailable("beam_race", "Beam Racing", "Show a picture from its first strip, the rest decoded into the buffer being scanned: ~10 ms less latency, a visible tear where the beam passes the decoder. Off is the safe default; only helps at 4 strips, and does nothing while DVR is on (no strips).")};
+            unavailable("beam_race", "Beam Racing", "Show a picture from its first strip, the rest decoded into the buffer being scanned: ~10 ms less latency, a visible tear where the beam passes the decoder. Off is the safe default; only helps at 4 strips. A whole-picture DVR recording turns the strips (and this) off while it runs; a strip-tracks recording does not.")};
     }
     if (tab == 4) return {
         reading("dvr_source", "Source", "FPV STREAM", "Records the received video. Screen capture requires a hardware compositor-to-encoder path."),
+        unavailable("dvr_mode", "Stream Mode", "Whole picture: REC asks the air unit for whole pictures while it runs, so beam racing goes off. Strip tracks: the strips stay on (beam racing stays on) and each strip is recorded to its own track in the one .mp4, for joining on a PC. Needs VIDEO > Strips at 2 or more. Takes effect at the next recording."),
         unavailable("record", "Recording", "Start or stop recording; the REC button does the same."),
         unavailable("gallery", "Gallery", "Browse and play recordings."),
         unavailable("folder", "Folder", "Where recordings are written."),

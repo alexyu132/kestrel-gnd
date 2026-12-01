@@ -68,6 +68,15 @@ class Ar8030Link : public radio::Link, private radio::VideoOut::Source {
         // Video goes to sinks (radio/video_out), called on the radio thread
         // with the pictures themselves (a reference, no copy). Before it runs.
         void add_video_sink(bus::VideoSink* s) { video_.add_sink(s); }
+        // A strip's recorder, one per strip (dvr/dvr_strip_sink.hpp):
+        // attached to the strip's VideoOut when it is made. Before it runs,
+        // or any time after - a sink set late still catches the strip's next
+        // pictures, its parameter sets coming with the next IDR.
+        void set_strip_sink(int k, bus::VideoSink* s) {
+            if (k < 0 || k >= radio::StripVideo::kMax) return;
+            strip_sinks_[k] = s;
+            if (strips_) strips_->set_strip_sink(k, s);
+        }
         // Strips (kestrel-air's KA_SLICE_STRIP, radio/strip_video): what makes
         // a strip's decoder and what joins the strips again. Without them the
         // air unit is never asked for strips. Before it runs.
@@ -110,9 +119,12 @@ class Ar8030Link : public radio::Link, private radio::VideoOut::Source {
         radio::StripVideo::MakeDecoder strip_decoder_;
         std::function<std::unique_ptr<hal::StripJoiner>()> strip_joiner_;
         std::unique_ptr<radio::StripVideo> strips_;
+        bus::VideoSink* strip_sinks_[radio::StripVideo::kMax] = {};   // one recorder per strip, or null
         bool vstrip_ = false;                 // the header says its slice is a strip
         // A STREAM recording runs: the sinks get whole pictures only, so the
-        // air unit is asked for those meanwhile (strips_wanted).
+        // air unit is asked for those meanwhile (strips_wanted) - except a
+        // strip-tracks recording, whose sink wants no whole pictures
+        // (dvr/dvr_sink.hpp) and keeps the strips.
         std::atomic<bool> rec_stream_{false};
         void check_rec_stream();
         void drop_pictures() { video_.drop_picture(); if (strips_) strips_->drop_picture(); }

@@ -16,8 +16,10 @@ static uint64_t now_ms() {
 // The radio's pool keeps this many buffers free (dvr/recording_target.hpp).
 static constexpr int kPoolReserve = kRecordingPoolReserve;
 
-DvrSink::DvrSink(VideoCodec codec, RecordingTarget& target, std::function<bool()> screen_rec)
-    : codec_(codec), target_(target), screen_rec_(std::move(screen_rec)) {
+DvrSink::DvrSink(VideoCodec codec, RecordingTarget& target, std::function<bool()> screen_rec,
+                 std::function<bool()> strip_tracks)
+    : codec_(codec), target_(target), screen_rec_(std::move(screen_rec)),
+      strip_tracks_(std::move(strip_tracks)) {
     ring_.set_waker(&wake_);
     thread_ = std::thread(&DvrSink::run, this);
 }
