@@ -4,6 +4,7 @@
 #include "display/ar9311_screen.hpp"
 #include "display/ascent_kms_mode.hpp"
 #include "display/clock_lock.hpp"
+#include "display/genlock_guard.hpp"
 #include "base/ltrace.hpp"
 #include "base/scheduling_helper.hpp"
 #include <array>
@@ -377,6 +378,15 @@ class Ar9311Screen final : public PlaneScreen {
     double genlock_prev_window_best_us_ = 1e9;
     bool genlock_seen_ = false;
     int32_t genlock_last_err_us_ = 0;
+    // Fast underrun guard (display/genlock_guard.hpp, run thread only):
+    // trips in seconds when the median slack collapses toward the
+    // commit lead or late flips spike, through the fallback below.
+    // Late flips in the second just counted, stashed by the adaptive
+    // slack block before it resets the per-second counter; the guard
+    // only reads it in the genlock branch, which runs after that block
+    // in the same tick, so it is always this second's count.
+    display::GenlockGuard genlock_guard_;
+    unsigned late_flips_last_s_ = 0;
     double row_time_us_ = 0;  // the beam's row time, from the mode (ctor)
     uint64_t early_boundary_us_ = 0;  // the beam time the gate cleared, for the picture now showing early
     uint64_t ui_defer_since_us_ = 0;  // when the current UI-only deferral window started (run thread only)
@@ -595,6 +605,8 @@ class Ar9311Screen final : public PlaneScreen {
             // must be clean racing seconds.
             beam_slack_clean_s_ = 0;
         }
+        // Stashed for the genlock underrun guard below (same tick).
+        late_flips_last_s_ = beam_slack_late_;
         beam_slack_late_ = 0;
         // The lock is held off by the test hook: no judgement this second
         // either (see above - the degrade counters reset with the return).
@@ -617,8 +629,19 @@ class Ar9311Screen final : public PlaneScreen {
         // No sender (a screen without one) leaves the panel lock running:
         // freezing with nobody to chase would leave no loop owning the
         // phase at all.
-        const bool gl = genlock_.load() && !genlock_fallback_.load() && (bool)genlock_send_;
-        if (!gl) genlock_seen_ = false;
+        // Engagement gate: the panel lock must have a rate estimate
+        // before the trim freezes and the air unit takes the phase. Until
+        // then the panel lock runs (else branch below) and learns the
+        // rate, so genlock takes over with the phase already near its
+        // target instead of acquiring from a big offset at 4 ppm/s. A
+        // known air unit has its rate saved, so expect_rate() estimates
+        // at once and this costs nothing there.
+        const bool gl = genlock_.load() && !genlock_fallback_.load() && (bool)genlock_send_ &&
+                        clock_lock_.estimated();
+        if (!gl) {
+            genlock_seen_ = false;
+            genlock_guard_.reset();
+        }
         double ppm;
         if (gl) {
             // Genlock's target is the 4 ms beam target, not the 7 ms
@@ -641,6 +664,18 @@ class Ar9311Screen final : public PlaneScreen {
                        "the panel lock resumes and the send stops; toggle Genlock off and on to try again\n",
                        err_us, (unsigned long long)((now - genlock_since_us_) / 1000000));
             }
+            // Fast underrun guard: the median slack collapsing toward
+            // the commit lead, or late flips spiking, means no loop is
+            // holding the phase (the air side may have latched off on a
+            // refused VBLANK write) - fall back at once through the same
+            // path as not-holding, instead of waiting out its 3 minutes.
+            if (genlock_guard_.trip(median, P, late_flips_last_s_)) {
+                genlock_fallback_.store(true);
+                genlock_resume_.store(true);
+                printf("screen lock: genlock underrun (median slack %.0f us, %u late flips in 1 s) - "
+                       "the panel lock resumes and the send stops; toggle Genlock off and on to try again\n",
+                       median, late_flips_last_s_);
+            }
         } else {
             if (genlock_resume_.exchange(false)) clock_lock_.reset();
             ppm = clock_lock_.update(double(now) / 1e6, median, P);
@@ -650,12 +685,16 @@ class Ar9311Screen final : public PlaneScreen {
             lock_log_us_ = now + 5000000;
             std::sort(lock_slacks_.begin(), lock_slacks_.end());
             // The target the loop is actually holding: the beam target
-            // while genlock is engaged, the live target otherwise.
-            const double shown_target_us = (genlock_.load() && !genlock_fallback_.load()) ? clock_lock_.beam_target_us() : clock_lock_.target_us();
+            // while genlock is engaged, the live target otherwise (the
+            // engagement gate above means genlock can be on without the
+            // genlock branch running yet - then the panel lock holds
+            // target_us(), and the log must say so).
+            const double shown_target_us = gl ? clock_lock_.beam_target_us() : clock_lock_.target_us();
             const auto at = [&](double q) { return lock_slacks_[size_t(q * double(lock_slacks_.size() - 1))]; };
             char gl_state[48];
             if (!genlock_.load()) std::snprintf(gl_state, sizeof(gl_state), "off");
             else if (genlock_fallback_.load()) std::snprintf(gl_state, sizeof(gl_state), "FALLBACK err %+d us", genlock_last_err_us_);
+            else if (!clock_lock_.estimated()) std::snprintf(gl_state, sizeof(gl_state), "on, waiting for rate estimate");
             else if (!genlock_send_) std::snprintf(gl_state, sizeof(gl_state), "on, no sender");
             else std::snprintf(gl_state, sizeof(gl_state), "on err %+d us", genlock_last_err_us_);
             // The HUD latency number, for the log: the overlay that draws it
