@@ -546,7 +546,16 @@ class Ar9311Screen final : public PlaneScreen {
         if (!gl) genlock_seen_ = false;
         double ppm;
         if (gl) {
-            const int32_t err_us = (int32_t)std::llround(clock_lock_.target_us() - median);
+            // Genlock's target is the 4 ms beam target, not the 7 ms
+            // whole-picture one: the loop holds phase to ~+-0.2 ms, so
+            // the 4 ms knee's repeat cost (0.3/s at +-2 ms spread)
+            // collapses, and the in-order hold's 2.5 ms trigger stays
+            // far away. This is the ~3 ms the Genlock menu row already
+            // promises ("~3 ms less display wait once locked"); as
+            // landed the caller holds 7 ms with beam racing off and
+            // saves 0 ms median. With beam racing on target_us() is
+            // already the beam target, so this changes nothing there.
+            const int32_t err_us = (int32_t)std::llround(clock_lock_.beam_target_us() - median);
             genlock_last_err_us_ = err_us;
             genlock_send_(err_us);
             ppm = clock_lock_.trim_ppm();
@@ -565,6 +574,9 @@ class Ar9311Screen final : public PlaneScreen {
         if (now >= lock_log_us_) {
             lock_log_us_ = now + 5000000;
             std::sort(lock_slacks_.begin(), lock_slacks_.end());
+            // The target the loop is actually holding: the beam target
+            // while genlock is engaged, the live target otherwise.
+            const double shown_target_us = (genlock_.load() && !genlock_fallback_.load()) ? clock_lock_.beam_target_us() : clock_lock_.target_us();
             const auto at = [&](double q) { return lock_slacks_[size_t(q * double(lock_slacks_.size() - 1))]; };
             char gl_state[48];
             if (!genlock_.load()) std::snprintf(gl_state, sizeof(gl_state), "off");
@@ -572,7 +584,7 @@ class Ar9311Screen final : public PlaneScreen {
             else if (!genlock_send_) std::snprintf(gl_state, sizeof(gl_state), "on, no sender");
             else std::snprintf(gl_state, sizeof(gl_state), "on err %+d us", genlock_last_err_us_);
             printf("screen lock: slack min %.0f p01 %.0f p05 %.0f p50 %.0f p95 %.0f us (target %.0f), trim %+.1f ppm, camera %+.1f ppm%s, refresh %.2f us, off-median %u, late flips %u, replaced %u, in order %us (held dropped %u), beam %s shown %llu adopted %llu late %llu refused %llu, genlock %s\n",
-                   lock_slacks_.front(), at(0.01), at(0.05), at(0.5), at(0.95), clock_lock_.target_us(), ppm,
+                   lock_slacks_.front(), at(0.01), at(0.05), at(0.5), at(0.95), shown_target_us, ppm,
                    clock_lock_.base_ppm(), clock_lock_.estimated() ? "" : " (not yet)", P, lock_late_,
                    lock_missed_vblanks_, lock_replaced_.exchange(0), in_order_s_, held_dropped_.exchange(0),
                    beam_race_ ? "on" : "off", (unsigned long long)early_shown_.exchange(0),

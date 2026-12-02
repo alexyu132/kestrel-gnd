@@ -159,6 +159,11 @@ class ClockLock {
 
     double trim_ppm() const { return trim_; }
     double target_us() const { return beam_race_.load() ? c_.beam_slack_us.load() : c_.target_slack_us.load(); }
+    // Genlock holds the phase tightly (deadband 200 us, dither ripple
+    // <= ~88 us), so the arrival spread that forces the 7 ms knee
+    // collapses and the 4 ms beam target is safe with or without beam
+    // racing; the screen uses it as the genlock target.
+    double beam_target_us() const { return c_.beam_slack_us.load(); }
     // The /tmp/kestrel-screenlock-target-us hook sets whichever target is
     // live: the beam one while racing, the whole-picture one otherwise.
     void set_target_us(double us) {
