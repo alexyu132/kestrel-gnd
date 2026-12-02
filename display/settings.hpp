@@ -65,6 +65,14 @@ inline constexpr Setting<int> slack_target_us{"slack_target_us", 7000};
 // trim freezes while it is on). Off by default: it takes a minute or two
 // to settle, and needs a kestrel-air air unit that says genlock=1.
 inline constexpr Setting<int> genlock{"genlock", 0};
+// TDD Phase (N3) on the AR9311 screen: the camera's frame phase chases the
+// radio's TDD frame instead, so the last strip of a picture leaves the
+// encoder just before a video slot opens (round4/n3-radio-slot-phase).
+// Off by default: the camera and TDD periods are incommensurate, so the
+// loop cannot hold the phase - the air unit's 5 s histogram gates turning
+// it on. Needs a kestrel-air air unit that says tddphase=1. While it is
+// on, genlock stands down: exactly one loop owns the camera VTS.
+inline constexpr Setting<int> tdd_phase{"tdd_phase", 0};
 // VSync (atomic commits) or not; no display at all (benchmarks).
 inline constexpr Setting<bool> vsync{"vsync", false};
 inline constexpr Setting<bool> no_display{"no_display", false};

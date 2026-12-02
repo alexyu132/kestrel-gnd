@@ -229,6 +229,7 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
         // Asked of an air unit that has them (the P1's); and its exposure cap.
         o.link.strips=settings.get(radio::setting::ar8030_strips);
         o.link.early_strip_frac=settings.get(radio::setting::ar8030_early_strip_frac);
+        o.link.tdd_phase=settings.get(display::setting::tdd_phase) != 0 ? 1 : 0;
         o.link.max_exp_us=settings.get(radio::setting::ar8030_max_exp_us);
         o.link.antiflicker_hz=settings.get(radio::setting::ar8030_antiflicker_hz);
         o.link.tx_power_mw=o.link.tx_power_want_mw=settings.get(radio::setting::tx_power_mw);
@@ -271,6 +272,10 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
         // Genlock (saved setting): the camera chases the panel. The phase
         // error's sender is wired once the link exists, below.
         receiver.screen->set_genlock(settings.get(display::setting::genlock) != 0);
+        // TDD Phase / N3 (saved setting): the camera chases the radio's TDD
+        // frame instead. Its sender is wired once the link exists, below;
+        // the screen sends the change at once when it is toggled.
+        receiver.screen->set_tdd_phase(settings.get(display::setting::tdd_phase) != 0);
         auto preview_sink=std::make_shared<PreviewSink>(thumbnails,receiver.screen);
         auto source_decoder=std::make_shared<hal::SourceDecoder>([&] {
             return platform::make_software_decoder(o.platform,codec,preview_sink,&stop);
@@ -307,6 +312,11 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
         // at most once a second, on its own thread; request_setting only
         // queues it for the radio thread.
         receiver.screen->set_genlock_sender([&link](int32_t err_us) { link.request_setting(radio::CAM_GENLOCK, err_us); });
+        // TDD Phase's on/off goes the same way, but from the menu thread when
+        // the setting changes (the screen sends it at once); the link also
+        // sends the saved value when the air unit's info first says it
+        // takes it, and when its kestrel-air restarts.
+        receiver.screen->set_tdd_phase_sender([&link](int on) { link.request_setting(radio::CAM_TDD_PHASE, on); });
         link.add_video_sink(&recording_sink);
         for(int k=0;k<4;++k) link.set_strip_sink(k,&strip_sinks[k]);
         // Strips (kestrel-air's, the P1's): each decoded by a Wave5 decoder of
@@ -490,11 +500,27 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
                 const bool on = value != 0;
                 if(on && !link.air_takes_genlock())
                     throw std::runtime_error("This air unit does not take genlock (it never said genlock=1)");
+                // Exactly one loop owns the camera VTS: genlock cannot be
+                // turned on while TDD Phase has it. (The other direction is
+                // allowed - turning TDD Phase on stands genlock down.)
+                if(on && settings.get(display::setting::tdd_phase) != 0)
+                    throw std::runtime_error("TDD Phase is on - it owns the camera phase; turn it off first");
                 settings.set(display::setting::genlock, on ? 1 : 0);
                 settings.flush();
                 receiver.screen->set_genlock(on);
                 return std::string(on ? "Genlock on - the camera chases the panel; lock takes a minute or two"
                                       : "Genlock off - the panel lock resumes");
+            }
+            if(id=="tdd_phase") {
+                const bool on = value != 0;
+                if(on && !link.air_takes_tdd_phase())
+                    throw std::runtime_error("This air unit does not take TDD Phase (it never said tddphase=1)");
+                settings.set(display::setting::tdd_phase, on ? 1 : 0);
+                settings.flush();
+                link.tdd_phase = on ? 1 : 0;
+                receiver.screen->set_tdd_phase(on);
+                return std::string(on ? "TDD Phase on - the camera chases the radio's TDD frame; genlock stands down"
+                                      : "TDD Phase off - genlock may resume");
             }
             if(id=="dvr_mode") {
                 const bool on = value != 0;
@@ -782,6 +808,16 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
                 genlock_control.reason=telemetry.link_valid(now)
                     ? "This air unit does not take genlock (it never said genlock=1)."
                     : "Connect an air unit that takes genlock.";
+            auto& tdd_phase_control=model.backend.controls["tdd_phase"];
+            tdd_phase_control={}; tdd_phase_control.known=true;
+            tdd_phase_control.enabled=model.backend.air_info.count("tddphase") != 0;
+            tdd_phase_control.value=settings.get(display::setting::tdd_phase);
+            tdd_phase_control.text=tdd_phase_control.value ? "ON" : "OFF";
+            tdd_phase_control.choices={{0,"OFF"},{1,"ON"}};
+            if(!tdd_phase_control.enabled)
+                tdd_phase_control.reason=telemetry.link_valid(now)
+                    ? "This air unit does not take TDD Phase (it never said tddphase=1)."
+                    : "Connect an air unit that takes TDD Phase.";
             auto& dvr_mode_control=model.backend.controls["dvr_mode"];
             dvr_mode_control={}; dvr_mode_control.known=true; dvr_mode_control.enabled=true;
             dvr_mode_control.value=settings.get(dvr::setting::dvr_strip_tracks) ? 1 : 0;

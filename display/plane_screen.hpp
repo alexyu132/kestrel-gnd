@@ -45,6 +45,13 @@ class PlaneScreen : public hal::FrameSink {
     // startup, before the screen's thread starts.
     virtual void set_genlock(bool) {}
     virtual void set_genlock_sender(std::function<void(int32_t)>) {}
+    // TDD Phase / N3 (Ar9311Screen only): the air unit's camera phase
+    // chases the radio's TDD frame instead of this panel's vblank. Other
+    // screens ignore it. The sender carries on/off to the air unit; the
+    // screen calls it when the setting changes, on the menu thread. While
+    // it is on, genlock stands down: exactly one loop owns the camera VTS.
+    virtual void set_tdd_phase(bool) {}
+    virtual void set_tdd_phase_sender(std::function<void(int)>) {}
     struct VideoStats {
         uint64_t stamp_us = 0;
         int width = 0, height = 0, fps = 0;

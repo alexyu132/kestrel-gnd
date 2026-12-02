@@ -90,6 +90,11 @@ enum CamField { CAM_EV = 1, CAM_SAT, CAM_CONTRAST, CAM_SHARPNESS,
                 // second from the display's ClockLock update, never from a
                 // menu; see DESIGN.md section 3.
                 CAM_GENLOCK,
+                // Ours: N3 on/off, sky cmd 0x48 - a kestrel-air that says
+                // tddphase=1. Sent when asked (DISPLAY > ADVANCED > TDD
+                // Phase) and when its info first says it takes it; the
+                // air side trims the camera VTS to the TDD frame.
+                CAM_TDD_PHASE,
                 // Ours: how far into each strip the air unit's encoder
                 // starts on it, per mille (0: off, else 550..850), sky cmd
                 // 0x46 - a kestrel-air that says earlyfrac=1. Sent when

@@ -237,6 +237,7 @@ class Ar8030Link : public radio::Link, private radio::VideoOut::Source {
         std::atomic<int>  antiflicker_hz; // ar8030_antiflicker_hz: 50 or 60 Hz mains (0 off), sent when its info says antiflicker=1
         std::atomic<int>  strips;     // ar8030_strips: asked of an air unit whose info says strips=N/M (1: none)
         std::atomic<int>  early_strip_frac; // ar8030_early_strip_frac: per mille, sent when its info says earlyfrac=1
+        std::atomic<int>  tdd_phase; // tdd_phase: N3 on/off, sent when its info says tddphase=1
         // Its info's strips=N/M, and run= (new at each kestrel-air start).
         std::atomic<int> air_strips_now_{0}, air_strips_max_{0};   // written by the info, read by apply()
         // Its info said earlyfrac=1: a bool of its own, because no bit is free
@@ -249,6 +250,9 @@ class Ar8030Link : public radio::Link, private radio::VideoOut::Source {
         // for Anti-Flicker, and ours is the one that moves so future
         // upstream pulls apply cleanly.
         std::atomic<bool> air_takes_genlock_{false};      // written by the info, read by apply()
+        // Its info said tddphase=1: likewise a bool of its own (N3, sky
+        // cmd 0x48 - the next free command).
+        std::atomic<bool> air_takes_tdd_phase_{false};    // written by the info, read by apply()
         uint64_t strips_asked_ms_ = 0;
         std::string air_run_;
         int strips_wanted() const {
@@ -311,6 +315,9 @@ class Ar8030Link : public radio::Link, private radio::VideoOut::Source {
         // Whether the air unit on this link takes the genlock phase error
         // (its info said genlock=1): the menu's Genlock row and its apply.
         bool air_takes_genlock() const;
+        // Whether the air unit on this link takes N3 (its info said
+        // tddphase=1): the menu's TDD Phase row and its apply.
+        bool air_takes_tdd_phase() const;
 
         // RF controls. Which of these the baseband actually honours is decided
         // at run time in configure_link() from the ioctl return codes - on this

@@ -99,6 +99,10 @@ enum Cmd : uint8_t {
                                   // genlock=1 in its info; sent at most once a second. 0x47, not
                                   // 0x45: upstream's Anti-Flicker took 0x45, and ours was there first
                                   // only in our fork - see the renumber note in ar8030_link.hpp.
+    CMD_KA_TDD_PHASE      = 0x48,  // u8: N3 on (1) or off (0) - trim the camera's VBLANK so the last
+                                  // strip of a picture leaves the encoder just before a TDD video
+                                  // slot opens - kestrel-air that says tddphase=1 in its info.
+                                  // 0x48 is the next free command (0x40..0x47 are taken).
 };
 
 // The FPV-channel (ch0) video modes this camera accepts, taken from the mode

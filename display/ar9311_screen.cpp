@@ -366,6 +366,16 @@ class Ar9311Screen final : public PlaneScreen {
     std::function<void(int32_t)> genlock_send_;  // screen thread only, after startup
     std::atomic<bool> genlock_fallback_{false};  // the air side is not holding the phase
     std::atomic<bool> genlock_resume_{false};    // the panel lock restarts from the frozen trim
+    // TDD Phase / N3 (round4/n3-radio-slot-phase): the air unit's camera
+    // phase chases the radio's TDD frame instead of this panel's vblank.
+    // While it is on, genlock stands down - the gl condition below adds
+    // !tdd_phase_, so no error is sent and the panel lock runs, and the
+    // air side stands its genlock loop down on the enable command. The
+    // sender is set once at startup, before the screen's thread starts;
+    // set_tdd_phase runs on the menu thread (atomics only) and sends the
+    // change at once, so the air side never waits for a tick to hear it.
+    std::atomic<bool> tdd_phase_{false};
+    std::function<void(int)> tdd_phase_send_;  // menu thread only, after startup
     // The fallback detector (screen thread only): the air side may be dead
     // (a VBLANK write refused latches its loop off for the process, or an
     // air unit that never took the command), in which case no loop owns the
@@ -637,7 +647,7 @@ class Ar9311Screen final : public PlaneScreen {
         // known air unit has its rate saved, so expect_rate() estimates
         // at once and this costs nothing there.
         const bool gl = genlock_.load() && !genlock_fallback_.load() && (bool)genlock_send_ &&
-                        clock_lock_.estimated();
+                        clock_lock_.estimated() && !tdd_phase_.load();
         if (!gl) {
             genlock_seen_ = false;
             genlock_guard_.reset();
@@ -693,10 +703,18 @@ class Ar9311Screen final : public PlaneScreen {
             const auto at = [&](double q) { return lock_slacks_[size_t(q * double(lock_slacks_.size() - 1))]; };
             char gl_state[48];
             if (!genlock_.load()) std::snprintf(gl_state, sizeof(gl_state), "off");
+            else if (tdd_phase_.load()) std::snprintf(gl_state, sizeof(gl_state), "stood down (TDD Phase owns the camera VTS)");
             else if (genlock_fallback_.load()) std::snprintf(gl_state, sizeof(gl_state), "FALLBACK err %+d us", genlock_last_err_us_);
             else if (!clock_lock_.estimated()) std::snprintf(gl_state, sizeof(gl_state), "on, waiting for rate estimate");
             else if (!genlock_send_) std::snprintf(gl_state, sizeof(gl_state), "on, no sender");
             else std::snprintf(gl_state, sizeof(gl_state), "on err %+d us", genlock_last_err_us_);
+            // N3's loop state, as this side knows it: on/off and whether the
+            // air unit was ever told (the air logs the slot phase and the
+            // loop's trim every second; this side only knows the toggle).
+            char n3_state[32];
+            if (!tdd_phase_.load()) std::snprintf(n3_state, sizeof(n3_state), "off");
+            else if (!tdd_phase_send_) std::snprintf(n3_state, sizeof(n3_state), "on, no sender");
+            else std::snprintf(n3_state, sizeof(n3_state), "on");
             // The HUD latency number, for the log: the overlay that draws it
             // is the UI, and the UI dies with the slot orphan while beam
             // racing, so without this there is no latency readout at all in
@@ -707,14 +725,14 @@ class Ar9311Screen final : public PlaneScreen {
                 std::lock_guard<std::mutex> lock(mutex_);
                 latency_ms = video_stats_.latency_ms;
             }
-            printf("screen lock: slack min %.0f p01 %.0f p05 %.0f p50 %.0f p95 %.0f us (target %.0f), trim %+.1f ppm, camera %+.1f ppm%s, refresh %.2f us, off-median %u, late flips %u, replaced %u, in order %us (held dropped %u), beam %s shown %llu adopted %llu late %llu refused %llu, latency %.0f ms, genlock %s\n",
+            printf("screen lock: slack min %.0f p01 %.0f p05 %.0f p50 %.0f p95 %.0f us (target %.0f), trim %+.1f ppm, camera %+.1f ppm%s, refresh %.2f us, off-median %u, late flips %u, replaced %u, in order %us (held dropped %u), beam %s shown %llu adopted %llu late %llu refused %llu, latency %.0f ms, genlock %s, n3 %s\n",
                    lock_slacks_.front(), at(0.01), at(0.05), at(0.5), at(0.95), shown_target_us, ppm,
                    clock_lock_.base_ppm(), clock_lock_.estimated() ? "" : " (not yet)", P, lock_late_,
                    lock_missed_vblanks_, lock_replaced_.exchange(0), in_order_s_, held_dropped_.exchange(0),
                    beam_race_ ? (beam_tear_ ? "tear" : "on") : "off", (unsigned long long)early_shown_.exchange(0),
                    (unsigned long long)early_adopted_.exchange(0),
                    (unsigned long long)early_late_.exchange(0),
-                   (unsigned long long)early_refused_.exchange(0), double(latency_ms), gl_state);
+                   (unsigned long long)early_refused_.exchange(0), double(latency_ms), gl_state, n3_state);
             lock_missed_vblanks_ = 0;
             in_order_s_ = 0;
             lock_slacks_.clear();
@@ -1182,6 +1200,25 @@ class Ar9311Screen final : public PlaneScreen {
     }
     void set_genlock_sender(std::function<void(int32_t)> send) override {
         genlock_send_ = std::move(send);
+    }
+    // TDD Phase: the sender carries on/off to the air unit at once (menu
+    // thread), so the air side never waits for a tick to hear it. Turning
+    // it on stands genlock down at once - the gl condition above stops
+    // sending errors, and the air side stands its genlock loop down on the
+    // enable command. Turning it off lets genlock resume from the setting
+    // (the panel lock restarts on the screen thread, as on a toggle-off).
+    void set_tdd_phase(bool on) override {
+        if (on == tdd_phase_) return;
+        tdd_phase_ = on;
+        if (on && genlock_.load()) {
+            printf("display: TDD Phase on - genlock stands down (N3 owns the camera VTS now)\n");
+            genlock_resume_ = true;  // the panel lock restarts from the frozen trim, as on a toggle-off
+        }
+        printf("display: TDD Phase %s\n", on ? "on (the camera chases the radio's TDD frame)" : "off");
+        if (tdd_phase_send_) tdd_phase_send_(on ? 1 : 0);
+    }
+    void set_tdd_phase_sender(std::function<void(int)> send) override {
+        tdd_phase_send_ = std::move(send);
     }
     // Genlock fallback test (screen thread only): true when the air side
     // has not held the phase. Windows of 120 s; the trip needs a finished

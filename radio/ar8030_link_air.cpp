@@ -792,6 +792,7 @@ void Ar8030Link::apply_pending_settings() {
             case CAM_ANTIFLICKER: cmd = sky::CMD_KA_ANTIFLICKER; name = "anti-flicker Hz"; break;
             case CAM_EARLY_STRIP_FRAC: cmd = sky::CMD_KA_EARLY_STRIP_FRAC; name = "early strip frac per mille"; break;
             case CAM_GENLOCK:   cmd = sky::CMD_KA_GENLOCK;     name = "genlock phase error us"; break;
+            case CAM_TDD_PHASE: cmd = sky::CMD_KA_TDD_PHASE;  name = "tdd phase on/off"; break;
             case CAM_WORK_LIST: cmd = sky::CMD_SET_WORK_CHAN_LIST; name = "work channels"; break;
             case CAM_HOP_ON:    cmd = sky::CMD_SET_BB_FREQ;    name = "own hopping on, from kHz"; break;
             case CAM_HOP_OFF:   cmd = sky::CMD_SET_BB_FREQ;    name = "own hopping off, at kHz"; break;
@@ -833,6 +834,13 @@ void Ar8030Link::apply_pending_settings() {
             printf("ar8030: %s = %d kept for an air unit that takes it\n", name, item.second);
             continue;
         }
+        // TDD Phase likewise (tddphase=1): only to an air unit whose info
+        // says it takes it. One byte, with those below (the air reads its
+        // first byte as on/off).
+        if (item.first == CAM_TDD_PHASE && !air_takes_tdd_phase_) {
+            printf("ar8030: %s = %d kept for an air unit that takes it\n", name, item.second);
+            continue;
+        }
         // ar_ldy_gnd 0x89060 builds this one as {cmd 0x23, len 1}: a single
         // byte, unlike most camera settings, which are a u32.
         // Payload width differs per command: ar_ldy_gnd 0x88fd8 writes cmd 0x22
@@ -858,7 +866,7 @@ void Ar8030Link::apply_pending_settings() {
             f = sky_proto.build(cmd, v, sizeof(v));
         } else if (item.first == CAM_STANDBY || item.first == CAM_BW ||
                    item.first == CAM_MAX_BW || item.first == CAM_AIR_LOGS || item.first == CAM_STRIPS ||
-                   item.first == CAM_ANTIFLICKER) {
+                   item.first == CAM_ANTIFLICKER || item.first == CAM_TDD_PHASE) {
             f = sky_proto.build_u8(cmd, (uint8_t)item.second);
         } else {
             f = sky_proto.build_u32(cmd, (uint32_t)item.second);
@@ -1045,6 +1053,19 @@ void Ar8030Link::note_air_info(const uint8_t *pl, size_t n) {
             if (e.first == "genlock" && e.second == "1") gl = true;
         if (gl != air_takes_genlock_) air_takes_genlock_ = gl;
     }
+    // TDD Phase (tddphase=1): likewise a bool of its own. The saved value
+    // is sent when its info first says it takes it, so a relink restores
+    // it without the menu being touched; the menu row is gated on it
+    // (air_info["tddphase"], as Genlock's is on ["genlock"]).
+    {
+        bool tp = false;
+        for (const auto &e : kv)
+            if (e.first == "tddphase" && e.second == "1") tp = true;
+        if (tp != air_takes_tdd_phase_) {
+            air_takes_tdd_phase_ = tp;
+            if (tp) request_setting(CAM_TDD_PHASE, tdd_phase.load());
+        }
+    }
     // Early Strip (earlyfrac=1): no free bit is left in the 16-bit info
     // space (0x01..0x8000 are all taken), so it is a bool of its own, not a
     // feature bit. The saved value is sent when its info first says it
@@ -1088,6 +1109,7 @@ void Ar8030Link::note_air_info(const uint8_t *pl, size_t n) {
                 if (air_info_feat_ & kAirFeatMaxExp) request_setting(CAM_MAX_EXP_US, max_exp_us.load());
                 if (air_takes_early_frac_) request_setting(CAM_EARLY_STRIP_FRAC, early_strip_frac.load());
                 if (air_info_feat_ & kAirFeatAntiFlicker) request_setting(CAM_ANTIFLICKER, antiflicker_hz.load());
+                if (air_takes_tdd_phase_) request_setting(CAM_TDD_PHASE, tdd_phase.load());
             }
             air_run_ = it->second;
         } else { ++it; continue; }

@@ -408,7 +408,7 @@ private:
                     if (i == -2 && radio_Tt_ <= 0) continue;
                     const double T = (i == -2 ? radio_Tt_ : i < 0 ? last.Tt : fe_frames[i]) * rate;
                     double e, p;
-                    if (fe_phase(buf.data(), (int)buf.size(), T, &e, &p) == 0 && p > pur) { pur = p; E = e; Tm = T; rc = 0; }
+                    if (fe_phase(buf.data(), (int)buf.size(), T, &e, &p, nullptr) == 0 && p > pur) { pur = p; E = e; Tm = T; rc = 0; }
                 }
                 if (!rc) printf("frameclock: frame %.3f us of ours (%.2f radio), %zu reads %.3f sorted\n", Tm,
                                 std::round(Tm / FE_TICK_US) * FE_TICK_US, buf.size(), pur);
@@ -424,7 +424,7 @@ private:
                     if (read(&r)) buf.push_back(r);
                     else std::this_thread::sleep_for(std::chrono::milliseconds(10));
                 }
-                rc = buf.size() < 300 ? -1 : fe_acquire(buf.data(), (int)buf.size(), &Tm, &E, &pur);
+                rc = buf.size() < 300 ? -1 : fe_acquire(buf.data(), (int)buf.size(), &Tm, &E, &pur, nullptr);
                 if (rc) {
                     if (mono_us() - last_fail_log > 30000000) {
                         printf("frameclock: no frame found (%d, %zu reads, %.3f sorted)\n", rc, buf.size(), pur);
