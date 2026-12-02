@@ -311,6 +311,27 @@ class Ar9311Screen final : public PlaneScreen {
     std::atomic<bool> beam_race_{false};
     // TEAR mode (beam_race setting 2): flip strip 0 without the gate.
     std::atomic<bool> beam_tear_{false};
+    // Degraded mode: when torn or refused pictures exceed the rolling 1 s
+    // budget (see clock_lock_tick), racing is suspended for 30 s and the
+    // link runs whole-picture timing instead of alternating raced/late per
+    // picture. The mode (gated/TEAR) is unchanged; it restores itself.
+    // The phase re-converges to the whole-picture target while degraded
+    // and back to the beam target after, so a restore is followed by a
+    // 10 s grace before the budget can trip again - otherwise the
+    // re-convergence transient re-trips immediately and the mode
+    // limit-cycles (30 s degraded, 1 s racing, repeat). Same grace at
+    // startup, so a normal connect does not degrade on its own transient.
+    std::atomic<bool> beam_degraded_{false};
+    uint64_t degrade_until_us_ = 0;  // run thread only
+    // Atomic: set_beam_race_mode (menu thread) writes this on every mode
+    // change, clock_lock_tick (run thread) reads and writes it. A plain
+    // uint64_t would be a data race between the threads.
+    std::atomic<uint64_t> degrade_grace_until_us_{0};
+    unsigned degrade_torn_ = 0;           // run thread only, per second
+    unsigned degrade_refused_ = 0;        // run thread only, per second
+    // Racing is live: the mode is on and degraded mode has not suspended
+    // it. The decoder thread reads this in queue_frame.
+    bool racing_live() const { return beam_race_.load() && !beam_degraded_.load(); }
     // Whole-picture slack target from the HUD (DISPLAY > ADVANCED > Slack
     // Target), us. Remembered while beam racing (the lock then runs at
     // beam_slack_us) and applied when racing stops and after a lock reset.
@@ -492,9 +513,13 @@ class Ar9311Screen final : public PlaneScreen {
             ready.swap(ready_us_);
         }
         // 1:1 only, with enough pictures to go by.
-        if (ready.size() < 30) { set_in_order(false); return; }
+        // No judgement this second: the degrade budget is per second of
+        // racing, so drop this second's torn/refused counts instead of
+        // letting them accumulate into a later second's window and trip
+        // on a sum that never exceeded the rate in any one second.
+        if (ready.size() < 30) { degrade_torn_ = degrade_refused_ = 0; set_in_order(false); return; }
         const double interval = double(ready.back() - ready.front()) / double(ready.size() - 1);
-        if (std::fabs(interval / refresh_us_ - 1) > 0.03) { set_in_order(false); return; }
+        if (std::fabs(interval / refresh_us_ - 1) > 0.03) { degrade_torn_ = degrade_refused_ = 0; set_in_order(false); return; }
         const double P = refresh_us_, V = double(vblank_us);
         std::vector<double> slacks;
         slacks.reserve(ready.size());
@@ -608,6 +633,33 @@ class Ar9311Screen final : public PlaneScreen {
             lock_slacks_.clear();
             lock_late_ = 0;
         }
+        // Degraded mode (this body runs once a second, so each call is one
+        // 1 s window). The budget is deliberately loose: a typical link
+        // tears ~0.06/s and refuses ~0/s, a dirty one tears ~2/s and
+        // refuses ~1.7/s, so torn > 2 or refused > 1 per second means the
+        // link - not the phase - is unstable. Tripping suspends racing
+        // (the ClockLock's racing flag off, so the lock runs at the
+        // whole-picture slack target; beam_slack_us is untouched, so an
+        // adaptive-slack level survives the degrade). While degraded the
+        // screen takes whole pictures only (queue_frame, below), so the
+        // torn/refused counters read 0 and the mode cannot re-trip until
+        // it restores. Restoring re-enables the ClockLock racing flag; the
+        // 10 s grace covers the phase re-convergence.
+        if (beam_race_ && now >= degrade_grace_until_us_.load()) {
+            if (!beam_degraded_ && (degrade_torn_ > 2 || degrade_refused_ > 1)) {
+                beam_degraded_.store(true);
+                degrade_until_us_ = now + 30000000;
+                clock_lock_.set_beam_race(false);
+                printf("display: beam racing degraded for 30 s (torn %u refused %u in 1 s) - whole-picture timing\n",
+                       degrade_torn_, degrade_refused_);
+            } else if (beam_degraded_ && now >= degrade_until_us_) {
+                beam_degraded_.store(false);
+                degrade_grace_until_us_.store(now + 10000000);
+                clock_lock_.set_beam_race(true);
+                printf("display: beam racing restored\n");
+            }
+        }
+        degrade_torn_ = degrade_refused_ = 0;
         if (!gl && clock_lock_.estimated() && clock_lock_.updates() >= 120 && now >= lock_saved_us_) {
             lock_saved_us_ = now + 60000000;
             const long long ppb = std::llround(clock_lock_.base_ppm() * 1000);
@@ -976,7 +1028,7 @@ class Ar9311Screen final : public PlaneScreen {
         }
         // The joiner offers early pictures; the screen takes them only
         // while beam racing. Whole pictures flow as before either way.
-        if (frame->early && !beam_race_) return;
+        if (frame->early && !racing_live()) return;
         {
             std::lock_guard<std::mutex> lock(mutex_);
             const bool early = frame->early;
@@ -992,7 +1044,7 @@ class Ar9311Screen final : public PlaneScreen {
             latest_taken_ = false;
             // The lock follows the event the deadline is set from: the first
             // strip while beam racing, the whole picture otherwise.
-            if (clock_lock_on_ && ready_us_.size() < 1024 && early == beam_race_)
+            if (clock_lock_on_ && ready_us_.size() < 1024 && early == racing_live())
                 ready_us_.push_back(clock_us());
         }
         wake_.notify_all();
@@ -1011,6 +1063,8 @@ class Ar9311Screen final : public PlaneScreen {
         const bool on = mode != 0;
         const bool tear = mode == 2;
         if (on == beam_race_ && tear == beam_tear_) return;
+        beam_degraded_.store(false);
+        degrade_grace_until_us_.store(clock_us() + 10000000);
         beam_race_ = on;
         beam_tear_ = tear;
         clock_lock_.set_beam_race(on);
@@ -1211,10 +1265,11 @@ class Ar9311Screen final : public PlaneScreen {
                 // that alternation is the stutter - a refused picture costs
                 // a repeated refresh plus a dropped frame, while a torn one
                 // costs only the tear. See round4/beam-robustness-audit.md.
-                if (frame && frame->early && beam_race_ && !beam_tear_ && !early_safe(frame.get(), clock_us())) {
+                if (frame && frame->early && racing_live() && !beam_tear_ && !early_safe(frame.get(), clock_us())) {
                     if (frame->pts != uint64_t(last_refused_pts_)) {
                         last_refused_pts_ = int64_t(frame->pts);
                         ++early_refused_;
+                        ++degrade_refused_;
                     }
                     frame.reset();
                     std::unique_lock<std::mutex> lock(mutex_);
@@ -1259,7 +1314,10 @@ class Ar9311Screen final : public PlaneScreen {
                 if (frame && !frame->early && showing.frame && showing.frame->early &&
                     frame->pts == showing.frame->pts) {
                     ++early_adopted_;
-                    if (frame->dec_end_ts > early_boundary_us_) ++early_late_;
+                    if (frame->dec_end_ts > early_boundary_us_) {
+                        ++early_late_;
+                        ++degrade_torn_;
+                    }
                     showing.frame = frame;
                     // A UI update claimed above rides the next commit instead:
                     // its buffer goes back to Ready, not Pending.
