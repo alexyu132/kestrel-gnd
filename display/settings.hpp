@@ -49,6 +49,13 @@ inline constexpr Setting<int> video_halves{"video_halves", 1};
 // up from its first strip, tearing allowed. Off by default: it trades a
 // visible tear for ~10 ms, and only helps at 4 strips.
 inline constexpr Setting<int> beam_race{"beam_race", 0};
+// Slack target on the AR9311 screen (display/ar9311_screen.cpp): how long
+// before the commit deadline a picture waits, us. 7000 is the safe default
+// (~0.05 repeats a second); 4000 saves ~3 ms for ~0.3 repeats a second on a
+// typical link. Takes effect with Beam Racing off and Genlock off (racing
+// runs at 4000 already; genlock holds 4 ms while engaged); the value is
+// remembered while racing and applied when it stops.
+inline constexpr Setting<int> slack_target_us{"slack_target_us", 7000};
 // Genlock on the AR9311 screen (display/ar9311_screen.cpp): the camera's
 // frame phase chases the panel's vblank instead of the panel chasing the
 // camera (the phase error goes to the air unit once a second, the panel

@@ -25,7 +25,9 @@ class ClockLock {
         // arrivals spread about +-2 ms with a tail past 4 ms (decoder waits up
         // to 9 ms): at 4 ms ~0.3 refreshes a second still repeated, at 7 ms
         // ~0.05, and a picture waits about what it did at a random phase.
-        double target_slack_us = 7000;
+        // Written from the menu thread (the HUD slack target) and read on the
+        // screen thread: atomics, like beam_race_.
+        std::atomic<double> target_slack_us{7000};
         // Beam racing (display/ar9311_screen.cpp): the ready event is the
         // first strip, not the whole picture, so the slack is that strip's,
         // and it can sit at the knee above: 4 ms, ~0.3 refreshes a second
@@ -39,7 +41,7 @@ class ClockLock {
         // Nothing here is VRX Pro tuning - the VRX Pro never uses this
         // lock (its phase lock is VOP2 frame length,
         // display/display_lock.cpp).
-        double beam_slack_us = 4000;
+        std::atomic<double> beam_slack_us{4000};
         // How fast the trim may move: the PCR followed 1-5 ppm/s ramps clean
         // (0 -> 400 -> 0 at 1, +-200 at 5), re-locked at 7.
         double slew_ppm_per_s = 4.0;
@@ -59,6 +61,26 @@ class ClockLock {
         double gain_per_s = 0.02;
         double window_s = 60;           // for the camera-rate estimate
         unsigned min_samples = 8;
+
+        // Atomics are non-copyable, so Config carries an explicit copy:
+        // the targets are copied by load/store, the rest by value.
+        Config() = default;
+        Config(const Config& o)
+            : target_slack_us(o.target_slack_us.load()), beam_slack_us(o.beam_slack_us.load()),
+              slew_ppm_per_s(o.slew_ppm_per_s), fine_slew_ppm_per_s(o.fine_slew_ppm_per_s),
+              fine_band_ppm(o.fine_band_ppm), max_drift_ppm(o.max_drift_ppm),
+              max_trim_ppm(o.max_trim_ppm), gain_per_s(o.gain_per_s),
+              window_s(o.window_s), min_samples(o.min_samples) {}
+        Config& operator=(const Config& o) {
+            if (this == &o) return *this;
+            target_slack_us.store(o.target_slack_us.load());
+            beam_slack_us.store(o.beam_slack_us.load());
+            slew_ppm_per_s = o.slew_ppm_per_s; fine_slew_ppm_per_s = o.fine_slew_ppm_per_s;
+            fine_band_ppm = o.fine_band_ppm; max_drift_ppm = o.max_drift_ppm;
+            max_trim_ppm = o.max_trim_ppm; gain_per_s = o.gain_per_s;
+            window_s = o.window_s; min_samples = o.min_samples;
+            return *this;
+        }
     };
 
     explicit ClockLock(double trim_ppm = 0) : ClockLock(Config{}, trim_ppm) {}
@@ -136,12 +158,12 @@ class ClockLock {
     }
 
     double trim_ppm() const { return trim_; }
-    double target_us() const { return beam_race_.load() ? c_.beam_slack_us : c_.target_slack_us; }
+    double target_us() const { return beam_race_.load() ? c_.beam_slack_us.load() : c_.target_slack_us.load(); }
     // The /tmp/kestrel-screenlock-target-us hook sets whichever target is
     // live: the beam one while racing, the whole-picture one otherwise.
     void set_target_us(double us) {
-        if (beam_race_.load()) c_.beam_slack_us = us;
-        else c_.target_slack_us = us;
+        if (beam_race_.load()) c_.beam_slack_us.store(us);
+        else c_.target_slack_us.store(us);
     }
     // Beam racing: the lock follows the first strip's ready times, at
     // beam_slack_us instead of target_slack_us. The screen calls this when

@@ -263,6 +263,9 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
         // Beam racing (saved setting; /tmp/kestrel-beamrace overrides it
         // while present, display/ar9311_screen.cpp).
         receiver.screen->set_beam_race(settings.get(display::setting::beam_race) != 0);
+        // Slack target (saved setting; /tmp/kestrel-screenlock-target-us
+        // overrides it while present, display/ar9311_screen.cpp).
+        receiver.screen->set_slack_target_us(double(settings.get(display::setting::slack_target_us)));
         // Genlock (saved setting): the camera chases the panel. The phase
         // error's sender is wired once the link exists, below.
         receiver.screen->set_genlock(settings.get(display::setting::genlock) != 0);
@@ -472,6 +475,14 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
                 settings.flush();
                 receiver.screen->set_beam_race(on);
                 return std::string(on ? "Beam racing on" : "Beam racing off");
+            }
+            if(id=="slack_target") {
+                const int us = value;
+                if(us != 4000 && us != 7000) throw std::runtime_error("Slack target is 4000 or 7000 us");
+                settings.set(display::setting::slack_target_us, us);
+                settings.flush();
+                receiver.screen->set_slack_target_us(double(us));
+                return std::string(us == 4000 ? "Slack target 4 ms" : "Slack target 7 ms");
             }
             if(id=="genlock") {
                 const bool on = value != 0;
@@ -754,6 +765,11 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
             beam_control.value=settings.get(display::setting::beam_race);
             beam_control.text=beam_control.value ? "ON" : "OFF";
             beam_control.choices={{0,"OFF"},{1,"ON"}};
+            auto& slack_control=model.backend.controls["slack_target"];
+            slack_control={}; slack_control.known=true; slack_control.enabled=true;
+            slack_control.value=settings.get(display::setting::slack_target_us);
+            slack_control.text=slack_control.value == 4000 ? "4 ms" : "7 ms";
+            slack_control.choices={{7000,"7 ms"},{4000,"4 ms"}};
             auto& genlock_control=model.backend.controls["genlock"];
             genlock_control={}; genlock_control.known=true;
             genlock_control.enabled=model.backend.air_info.count("genlock") != 0;

@@ -31,6 +31,9 @@ class PlaneScreen : public hal::FrameSink {
     // Beam racing (Ar9311Screen only): show a picture from its first strip.
     // Other screens ignore it.
     virtual void set_beam_race(bool) {}
+    // Slack target (Ar9311Screen only): how long before the commit deadline
+    // a picture waits, us. Other screens ignore it.
+    virtual void set_slack_target_us(double) {}
     // Genlock (Ar9311Screen only): the air unit's camera phase chases this
     // panel's vblank. Other screens ignore it. The sender carries the phase
     // error (us, + = the camera's frame starts late) to the air unit; the

@@ -309,6 +309,12 @@ class Ar9311Screen final : public PlaneScreen {
     // 3 ms is ~200 rows at the VR04's 14.81 us/row.
     static constexpr uint64_t kBeamMarginUs = 3000;
     std::atomic<bool> beam_race_{false};
+    // Whole-picture slack target from the HUD (DISPLAY > ADVANCED > Slack
+    // Target), us. Remembered while beam racing (the lock then runs at
+    // beam_slack_us) and applied when racing stops and after a lock reset.
+    // Written from the menu thread, read on the screen thread: atomic,
+    // like beam_race_.
+    std::atomic<double> slack_target_us_{7000};
     // Genlock (radio DESIGN.md section 3): the air unit's camera phase
     // chases this panel's vblank. While it is on, the panel trim is frozen
     // (the ClockLock does not run) and the phase error goes to the air
@@ -419,6 +425,10 @@ class Ar9311Screen final : public PlaneScreen {
         const bool racing = clock_lock_.beam_race();
         clock_lock_ = display::ClockLock(ppm);
         clock_lock_.set_beam_race(racing);
+        // Likewise the HUD slack target: a fresh lock reverts to the 7 ms
+        // default, so re-apply the remembered one (whole-picture only --
+        // while racing the lock runs at beam_slack_us).
+        if (!racing) clock_lock_.set_target_us(slack_target_us_.load());
         clock_lock_on_ = true;
         ramp_from_ = ramp_to_ = ppm;
         ramp_start_us_ = 0;
@@ -971,8 +981,21 @@ class Ar9311Screen final : public PlaneScreen {
         if (on == beam_race_) return;
         beam_race_ = on;
         clock_lock_.set_beam_race(on);
+        if (!on) clock_lock_.set_target_us(slack_target_us_.load());
         if (on) set_in_order(false);
         printf("display: beam racing %s (first strip up, tearing allowed)\n", on ? "on" : "off");
+    }
+    void set_slack_target_us(double us) override {
+        // The whole-picture target only: while beam racing the lock runs at
+        // beam_slack_us (4000). Remember it and apply it when racing stops,
+        // so toggling the target mid-race cannot move the beam target.
+        // Only 4000/7000 are valid (the change handler enforces it); ignore
+        // anything else, so a hand-edited settings value cannot run the
+        // lock at an unadvertised target.
+        if (us != 4000 && us != 7000) return;
+        slack_target_us_.store(us);
+        if (!beam_race_) clock_lock_.set_target_us(us);
+        printf("display: slack target %.0f us\n", us);
     }
     void set_genlock(bool on) override {
         if (on == genlock_) return;
