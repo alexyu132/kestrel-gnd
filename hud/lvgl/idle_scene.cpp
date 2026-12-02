@@ -11,11 +11,21 @@ IdleScene::IdleScene(const std::string& assets, int w, int h)
 IdleScene::~IdleScene() { drop_image(); }
 void IdleScene::drop_image() {
     lv_image_cache_drop(&image_); lv_image_header_cache_drop(&image_);
-    pixels_.clear(); image_ = {};
+    pixels_.clear(); image_ = {}; loaded_theme_.clear();
 }
 void IdleScene::prepare(const Model& model, uint64_t now) {
     text_.begin_frame();
-    if (!model.hud_visible() || !model.show_status(now) || model.backend.vrx.link_valid(now)) return;
+    if (model.backend.vrx.link_valid(now)) {
+        // The artwork is never drawn while linked (artwork() returns null
+        // and draw() shows acquiring-video text), so holding its 7.9 MiB
+        // for the whole flight is pure waste. Drop it on link-up;
+        // drop_image() also clears loaded_theme_, so a later link loss
+        // reloads it below and draw() falls back to the text wordmark
+        // until then.
+        if (!pixels_.empty()) drop_image();
+        return;
+    }
+    if (!model.hud_visible() || !model.show_status(now)) return;
     const std::string theme = hud_theme_at(model.theme).name;
     if (loaded_theme_ == theme) return;
     // Replace only between synchronous LVGL refreshes, never in a draw callback.

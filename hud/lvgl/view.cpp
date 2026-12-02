@@ -917,6 +917,15 @@ void View::update(uint64_t now) {
     dimmer_progress_ = dimmer;
     animating_ = moving || dimmer_changed || model_.visual.animating || edge_fade_ != edge_target || (edge_fade_ > 0 && edge_level_ == 2);
     menu_progress_ = next;
+    if (!model_.menu_open && menu_progress_ == 0 && menu_snapshot_) {
+        // The blade snapshot is only drawn while the menu is fully open
+        // (menu_progress_ == 1); once the menu has folded away, its
+        // 2.5 MiB is dead weight for the rest of the session. Dropping it
+        // here — after the closing animation has landed, so the outgoing
+        // blade stays intact during closure — frees it; reopening
+        // repaints it once via prepare_menu_snapshot().
+        drop_menu_snapshot();
+    }
     if (unfolded) active_menu_side_ = model_.side;
     const bool right_side = active_menu_side_ != 0;
     const int menu_w = lv_obj_get_width(menu_);
