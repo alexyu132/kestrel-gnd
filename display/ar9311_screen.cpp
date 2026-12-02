@@ -297,7 +297,8 @@ class Ar9311Screen final : public PlaneScreen {
     // In order: while pictures come within kNearUs of the deadline (either
     // side), jitter puts two in one refresh and none in the next - newest
     // first loses one and repeats one. Held here instead and shown oldest
-    // first, one a refresh (at most two waiting: one refresh more latency),
+    // first, one a refresh (at most one waiting, so a late picture can cost
+    // at most one refresh and the backlog cannot persist),
     // until the phase has been clear of the deadline for kClearS seconds.
     static constexpr double kNearUs = 2500;
     static constexpr unsigned kClearS = 10;
@@ -951,7 +952,7 @@ class Ar9311Screen final : public PlaneScreen {
             // the newest - the opposite of racing.
             if (in_order_ && !early) {
                 held_.push_back(frame);
-                while (held_.size() > 2) { held_.pop_front(); ++held_dropped_; }
+                while (held_.size() > 1) { held_.pop_front(); ++held_dropped_; }
             }
             latest_ = std::move(frame);
             latest_taken_ = false;
