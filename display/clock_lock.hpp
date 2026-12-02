@@ -42,23 +42,35 @@ class ClockLock {
         // lock (its phase lock is VOP2 frame length,
         // display/display_lock.cpp).
         std::atomic<double> beam_slack_us{4000};
-        // How fast the trim may move: the PCR followed 1-5 ppm/s ramps clean
-        // (0 -> 400 -> 0 at 1, +-200 at 5), re-locked at 7.
-        double slew_ppm_per_s = 4.0;
-        // Once the trim is near where it is wanted: 1 ppm/s, the ramp the
-        // PCR followed for minutes without a blink. 4 ppm/s is for catching
-        // up only (another air unit, a first run). Held at 4 ppm/s, the
-        // trim swung +-10 ppm round the camera's rate, and back-to-back
-        // 4 ppm jumps (the trim was written once a second) made the PCR
-        // slip (0x8397 0x52 -> 0x53) and re-lock every 10-80 s: black. The
-        // screen now ramps each second's move over the second as well.
-        double fine_slew_ppm_per_s = 1.0;
+        // TEST BRANCH ONLY (clock-lock-gain-test, NOT for main): faster
+        // convergence per round4/hold-slack.md §5 — gain 0.02 -> 0.06,
+        // slew 4/1 -> 20/2 ppm/s, drift cap 200 -> 500 ppm; sim says the
+        // unsettled period falls 90-150 s -> 35-47 s. DO NOT MERGE before
+        // the on-device trim-step test passes
+        // (round4/trim-step-test.md): 20 ppm/s is far past the 7 ppm/s
+        // the VRX Pro's PCR re-locked at, and the VR04 DSI panel's
+        // tolerance for trim steps is unmeasured — watch for black
+        // flashes / re-locks in the first minute. How fast the trim may
+        // move: the PCR followed 1-5 ppm/s ramps clean (0 -> 400 -> 0 at
+        // 1, +-200 at 5), re-locked at 7.
+        double slew_ppm_per_s = 20.0;
+        // Once the trim is near where it is wanted: 2 ppm/s on this test
+        // branch (stock 1 ppm/s, the ramp the PCR followed for minutes
+        // without a blink). 4 ppm/s is for catching up only (another air
+        // unit, a first run). Held at 4 ppm/s, the trim swung +-10 ppm
+        // round the camera's rate, and back-to-back 4 ppm jumps (the trim
+        // was written once a second) made the PCR slip (0x8397 0x52 ->
+        // 0x53) and re-lock every 10-80 s: black. The screen now ramps
+        // each second's move over the second as well.
+        double fine_slew_ppm_per_s = 2.0;
         double fine_band_ppm = 10;
-        double max_drift_ppm = 200;     // fastest the slack is moved
+        double max_drift_ppm = 500;     // fastest the slack is moved
         double max_trim_ppm = 2500;     // the kernel takes +-3000
         // Near the target: drift asked per us of error (0.05 chased the
-        // slack's jitter: steps every second).
-        double gain_per_s = 0.02;
+        // slack's jitter: steps every second — 0.06 on this test branch
+        // is past that, and the settled trim is expected to step more;
+        // the trim-step test judges whether the panel minds).
+        double gain_per_s = 0.06;
         double window_s = 60;           // for the camera-rate estimate
         unsigned min_samples = 8;
 
