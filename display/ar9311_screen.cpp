@@ -379,6 +379,7 @@ class Ar9311Screen final : public PlaneScreen {
     int32_t genlock_last_err_us_ = 0;
     double row_time_us_ = 0;  // the beam's row time, from the mode (ctor)
     uint64_t early_boundary_us_ = 0;  // the beam time the gate cleared, for the picture now showing early
+    uint64_t ui_defer_since_us_ = 0;  // when the current UI-only deferral window started (run thread only)
     std::atomic<uint64_t> early_shown_{0}, early_adopted_{0}, early_late_{0}, early_refused_{0};
     int64_t last_refused_pts_ = -1;  // run thread only: the refused picture, counted once
     std::deque<std::shared_ptr<DecodedUnit>> held_;  // under mutex_
@@ -1376,6 +1377,30 @@ class Ar9311Screen final : public PlaneScreen {
                     continue;
                 }
                 const bool video_changed = frame != showing.frame;
+                // Beam racing: a UI-only commit takes the vblank the next
+                // picture's early unit wants, pushing its video a refresh
+                // late. While video is flowing, hold the UI update for the
+                // next video commit instead - the menu is at most one frame
+                // later for it. Bounded: if no video frame comes within
+                // 25 ms, commit the UI anyway, so a dead link never stalls
+                // the menu. The claimed slot goes back to Ready, as in the
+                // adopt branch above. (Track B patch 03, rebased onto the
+                // slot fix and the first batch; the sim puts UI steals at
+                // ~0.02/s even while menu-scrolling, so this is the
+                // smallest of the four fixes - it removes the steal
+                // entirely rather than merely shrinking it.)
+                if (!video_changed && next_ui != active_ui && racing_live() && video_active_) {
+                    const uint64_t now = clock_us();
+                    if (!ui_defer_since_us_) ui_defer_since_us_ = now;
+                    if (now - ui_defer_since_us_ < 25000) {
+                        std::unique_lock<std::mutex> lock(mutex_);
+                        if (next_ui >= 0) slots_[next_ui] = Slot::Ready;
+                        next_ui = active_ui;
+                        wake_.wait_for(lock, std::chrono::milliseconds(2));
+                        continue;
+                    }
+                }
+                ui_defer_since_us_ = 0;
                 if (video_changed && frame)
                     pending = {frame, framebuffer(*frame)};
                 const int next_width = frame ? frame->width : source_width;
