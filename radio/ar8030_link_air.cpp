@@ -822,7 +822,7 @@ void Ar8030Link::apply_pending_settings() {
         // Genlock likewise (genlock=1): only to an air unit whose info says
         // it takes it. The value is the phase error in us, s32, sent as the
         // default u32 payload below (the air reads it signed, LE).
-        if (item.first == CAM_GENLOCK && !(air_info_feat_ & kAirFeatGenlock)) {
+        if (item.first == CAM_GENLOCK && !air_takes_genlock_) {
             printf("ar8030: %s = %d kept for an air unit that takes it\n", name, item.second);
             continue;
         }
@@ -1001,7 +1001,6 @@ void Ar8030Link::note_air_info(const uint8_t *pl, size_t n) {
             if (e.first == "720p90" && e.second == "1") xf |= kAirFeat720p90;
             if (e.first == "pwr400" && e.second == "1") xf |= kAirFeatPwr400;
             if (e.first == "maxexp" && e.second == "1") xf |= kAirFeatMaxExp;
-            if (e.first == "genlock" && e.second == "1") xf |= kAirFeatGenlock;
             int sn = 0, sm = 0;
             if (e.first == "strips" && sscanf(e.second.c_str(), "%d/%d", &sn, &sm) == 2 && sm > 1 &&
                 strips_supported())
@@ -1023,6 +1022,15 @@ void Ar8030Link::note_air_info(const uint8_t *pl, size_t n) {
         } else if (modes_changed) {
             check_air_modes();
         }
+    }
+    // Genlock (genlock=1): a bool of its own, as Early Strip's is — no bit
+    // is free in the 16-bit info space, and 0x8000 is upstream's
+    // Anti-Flicker now. Recomputed on every info, so absence clears it.
+    {
+        bool gl = false;
+        for (const auto &e : kv)
+            if (e.first == "genlock" && e.second == "1") gl = true;
+        if (gl != air_takes_genlock_) air_takes_genlock_ = gl;
     }
     // Early Strip (earlyfrac=1): no free bit is left in the 16-bit info
     // space (0x01..0x8000 are all taken), so it is a bool of its own, not a

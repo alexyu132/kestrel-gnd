@@ -92,9 +92,11 @@ enum Cmd : uint8_t {
     CMD_KA_EARLY_STRIP_FRAC = 0x46, // u32 per mille: how far into each strip the encoder starts on it
                                    // (0: off, else 550..850) - kestrel-air that says earlyfrac=1
                                    // in its info; a change recreates the encoder channel
-    CMD_KA_GENLOCK        = 0x45,  // s32 LE us: genlock phase error, + = the air camera's frame starts
+    CMD_KA_GENLOCK        = 0x47,  // s32 LE us: genlock phase error, + = the air camera's frame starts
                                    // late relative to the ground panel's vblank - kestrel-air that says
-                                   // genlock=1 in its info; sent at most once a second
+                                   // genlock=1 in its info; sent at most once a second. 0x47, not
+                                   // 0x45: upstream's Anti-Flicker took 0x45, and ours was there first
+                                   // only in our fork - see the renumber note in ar8030_link.hpp.
 };
 
 // The FPV-channel (ch0) video modes this camera accepts, taken from the mode

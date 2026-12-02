@@ -81,7 +81,7 @@ enum CamField { CAM_EV = 1, CAM_SAT, CAM_CONTRAST, CAM_SHARPNESS,
                 // Ours: the strips a picture is encoded in (1: whole
                 // pictures), sky cmd 0x44 - a kestrel-air that says strips=N/M.
                 CAM_STRIPS,
-                // Ours: the genlock phase error, us, sky cmd 0x45 - a
+                // Ours: the genlock phase error, us, sky cmd 0x47 - a
                 // kestrel-air that says genlock=1. Sent at most once a
                 // second from the display's ClockLock update, never from a
                 // menu; see DESIGN.md section 3.

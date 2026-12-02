@@ -241,6 +241,13 @@ class Ar8030Link : public radio::Link, private radio::VideoOut::Source {
         // Its info said earlyfrac=1: a bool of its own, because no bit is free
         // in the 16-bit info space (0x01..0x8000 are all taken).
         std::atomic<bool> air_takes_early_frac_{false};   // written by the info, read by apply()
+        // Its info said genlock=1: likewise a bool of its own. The last bit
+        // (0x8000) now belongs to upstream's Anti-Flicker, and the genlock
+        // command moved off 0x45 for the same reason (CMD_KA_GENLOCK is now
+        // 0x47): our fork had taken both numbers first, upstream took them
+        // for Anti-Flicker, and ours is the one that moves so future
+        // upstream pulls apply cleanly.
+        std::atomic<bool> air_takes_genlock_{false};      // written by the info, read by apply()
         uint64_t strips_asked_ms_ = 0;
         std::string air_run_;
         int strips_wanted() const {
@@ -575,11 +582,11 @@ class Ar8030Link : public radio::Link, private radio::VideoOut::Source {
         // ... and 720p90=1: it has 720p at 90 fps (the P1 Air), which the
         // Video Mode row offers it (asked for at 90: sky::kFpvModes).
         static constexpr uint16_t kAirFeat720p90 = 0x4000;
-        // ... and genlock=1: it takes the genlock phase error (sky 0x45)
-        // while it runs, and trims its sensor VBLANK to close it.
-        static constexpr uint16_t kAirFeatGenlock = 0x8000;
+        // genlock=1 takes no bit: the 16-bit info space is full, and the
+        // last bit (0x8000) is upstream's Anti-Flicker now. It is a bool of
+        // its own (air_takes_genlock_), as Early Strip's is.
         static constexpr uint16_t kAirInfoFeats = kAirFeat864p144 | kAirFeatPwr400 | kAirFeatMaxExp |
-                                                  kAirFeatStrips | kAirFeat720p90 | kAirFeatGenlock;
+                                                  kAirFeatStrips | kAirFeat720p90;
         // No feature bits, only AirInfo::said, for the INFO tab: its frame
         // (KA_MSG_FRAME) came, and its info says the sensor's readout.
         static constexpr uint16_t kAirSaidFrameClock = 0x200;

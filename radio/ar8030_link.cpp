@@ -210,7 +210,7 @@ void Ar8030Link::request_setting(int field, int value) {
 }
 
 bool Ar8030Link::air_takes_genlock() const {
-    return (air_info_feat_.load() & kAirFeatGenlock) != 0;
+    return air_takes_genlock_.load();
 }
 
 void Ar8030Link::run() {
