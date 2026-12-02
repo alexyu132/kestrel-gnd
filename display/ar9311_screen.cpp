@@ -309,6 +309,8 @@ class Ar9311Screen final : public PlaneScreen {
     // 3 ms is ~200 rows at the VR04's 14.81 us/row.
     static constexpr uint64_t kBeamMarginUs = 3000;
     std::atomic<bool> beam_race_{false};
+    // TEAR mode (beam_race setting 2): flip strip 0 without the gate.
+    std::atomic<bool> beam_tear_{false};
     // Whole-picture slack target from the HUD (DISPLAY > ADVANCED > Slack
     // Target), us. Remembered while beam racing (the lock then runs at
     // beam_slack_us) and applied when racing stops and after a lock reset.
@@ -453,14 +455,14 @@ class Ar9311Screen final : public PlaneScreen {
         if (!clock_lock_on_ || now < lock_next_us_ || !refresh_us_) return;
         lock_next_us_ = now + 1000000;
         // Test hook: beam racing without the saved setting (the file's
-        // contents, 0/1, win while it exists; remove it to go back to the
+        // contents, 0/1/2, win while it exists; remove it to go back to the
         // setting). Read here, before the returns below, so it works with
         // too few ready samples to judge by yet, and before the
         // screenlock-off check, so racing can be tried with the trim held
         // where it is.
         if (FILE *f = std::fopen("/tmp/kestrel-beamrace", "r")) {
             int v = 0;
-            if (std::fscanf(f, "%d", &v) == 1) set_beam_race(v != 0);
+            if (std::fscanf(f, "%d", &v) == 1) set_beam_race_mode(v);
             std::fclose(f);
         }
         // Another air unit (told at link-up, before its pictures): the lock
@@ -597,7 +599,7 @@ class Ar9311Screen final : public PlaneScreen {
                    lock_slacks_.front(), at(0.01), at(0.05), at(0.5), at(0.95), shown_target_us, ppm,
                    clock_lock_.base_ppm(), clock_lock_.estimated() ? "" : " (not yet)", P, lock_late_,
                    lock_missed_vblanks_, lock_replaced_.exchange(0), in_order_s_, held_dropped_.exchange(0),
-                   beam_race_ ? "on" : "off", (unsigned long long)early_shown_.exchange(0),
+                   beam_race_ ? (beam_tear_ ? "tear" : "on") : "off", (unsigned long long)early_shown_.exchange(0),
                    (unsigned long long)early_adopted_.exchange(0),
                    (unsigned long long)early_late_.exchange(0),
                    (unsigned long long)early_refused_.exchange(0), double(latency_ms), gl_state);
@@ -1000,12 +1002,22 @@ class Ar9311Screen final : public PlaneScreen {
         pending_source_ = id;
     }
     void set_beam_race(bool on) override {
-        if (on == beam_race_) return;
+        set_beam_race_mode(on ? 1 : 0);
+    }
+    void set_beam_race_mode(int mode) override {
+        // 0 off, 1 gated, 2 tear. Anything else is a hand-edited settings
+        // value or a bad test-hook file: ignore it, keep the current mode.
+        if (mode < 0 || mode > 2) return;
+        const bool on = mode != 0;
+        const bool tear = mode == 2;
+        if (on == beam_race_ && tear == beam_tear_) return;
         beam_race_ = on;
+        beam_tear_ = tear;
         clock_lock_.set_beam_race(on);
         if (!on) clock_lock_.set_target_us(slack_target_us_.load());
         if (on) set_in_order(false);
-        printf("display: beam racing %s (first strip up, tearing allowed)\n", on ? "on" : "off");
+        printf("display: beam racing %s%s (first strip up, tearing allowed)\n", on ? "on" : "off",
+               tear ? ", tear mode" : "");
     }
     void set_slack_target_us(double us) override {
         // The whole-picture target only: while beam racing the lock runs at
@@ -1194,7 +1206,12 @@ class Ar9311Screen final : public PlaneScreen {
                 // no spin (the wait below is explicit: without it the loop
                 // would re-evaluate the gate in a tight loop until the whole
                 // picture arrives).
-                if (frame && frame->early && beam_race_ && !early_safe(frame.get(), clock_us())) {
+                // TEAR mode skips the gate: flip strip 0 unconditionally.
+                // The gate decides per picture (raced vs a frame late), and
+                // that alternation is the stutter - a refused picture costs
+                // a repeated refresh plus a dropped frame, while a torn one
+                // costs only the tear. See round4/beam-robustness-audit.md.
+                if (frame && frame->early && beam_race_ && !beam_tear_ && !early_safe(frame.get(), clock_us())) {
                     if (frame->pts != uint64_t(last_refused_pts_)) {
                         last_refused_pts_ = int64_t(frame->pts);
                         ++early_refused_;
@@ -1217,7 +1234,20 @@ class Ar9311Screen final : public PlaneScreen {
                     wake_.wait_for(lock, std::chrono::milliseconds(2));
                     continue;
                 }
-                if (frame && frame->early) ++early_shown_;
+                if (frame && frame->early) {
+                    ++early_shown_;
+                    // TEAR mode: the gate never ran, so there is no beam
+                    // time to compare the last strip against. The flip's
+                    // own vblank is the boundary: a last strip finishing
+                    // after it was still decoding when the vblank passed,
+                    // i.e. the picture tore. The adopt branch below counts
+                    // it in early_late_, which the 5 s log line already
+                    // prints (refused stays 0 in TEAR mode).
+                    if (beam_tear_ && frame != showing.frame) {
+                        const uint64_t v = vblank_for(clock_us());
+                        if (v) early_boundary_us_ = v;
+                    }
+                }
                 // The whole of a picture shown early: it is on screen already
                 // (the decoder finished it in the buffer being scanned), so
                 // it is not flipped again. Committing it as well would hold

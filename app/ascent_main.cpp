@@ -261,9 +261,10 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
             void request_flush() override {screen->request_flush();decoded_pts=0;}
         };
         auto receiver = platform::make_software_receiver(o.platform, codec, &stop);
-        // Beam racing (saved setting; /tmp/kestrel-beamrace overrides it
-        // while present, display/ar9311_screen.cpp).
-        receiver.screen->set_beam_race(settings.get(display::setting::beam_race) != 0);
+        // Beam racing (saved setting: 0 off, 1 gated, 2 tear;
+        // /tmp/kestrel-beamrace overrides it while present,
+        // display/ar9311_screen.cpp).
+        receiver.screen->set_beam_race_mode(settings.get(display::setting::beam_race));
         // Slack target (saved setting; /tmp/kestrel-screenlock-target-us
         // overrides it while present, display/ar9311_screen.cpp).
         receiver.screen->set_slack_target_us(double(settings.get(display::setting::slack_target_us)));
@@ -471,11 +472,11 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
                 return std::string("Testing screen mode");
             }
             if(id=="beam_race") {
-                const bool on = value != 0;
-                settings.set(display::setting::beam_race, on ? 1 : 0);
+                if(value < 0 || value > 2) throw std::runtime_error("Beam racing mode out of range");
+                settings.set(display::setting::beam_race, value);
                 settings.flush();
-                receiver.screen->set_beam_race(on);
-                return std::string(on ? "Beam racing on" : "Beam racing off");
+                receiver.screen->set_beam_race_mode(value);
+                return std::string(value == 0 ? "Beam racing off" : value == 1 ? "Beam racing on" : "Beam racing tear");
             }
             if(id=="slack_target") {
                 const int us = value;
@@ -764,8 +765,8 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
             auto& beam_control=model.backend.controls["beam_race"];
             beam_control={}; beam_control.known=true; beam_control.enabled=true;
             beam_control.value=settings.get(display::setting::beam_race);
-            beam_control.text=beam_control.value ? "ON" : "OFF";
-            beam_control.choices={{0,"OFF"},{1,"ON"}};
+            beam_control.text=beam_control.value == 2 ? "TEAR" : beam_control.value ? "ON" : "OFF";
+            beam_control.choices={{0,"OFF"},{1,"ON"},{2,"TEAR"}};
             auto& slack_control=model.backend.controls["slack_target"];
             slack_control={}; slack_control.known=true; slack_control.enabled=true;
             slack_control.value=settings.get(display::setting::slack_target_us);

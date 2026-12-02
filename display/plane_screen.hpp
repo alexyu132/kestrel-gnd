@@ -31,6 +31,10 @@ class PlaneScreen : public hal::FrameSink {
     // Beam racing (Ar9311Screen only): show a picture from its first strip.
     // Other screens ignore it.
     virtual void set_beam_race(bool) {}
+    // Beam racing mode (Ar9311Screen only): 0 off, 1 gated, 2 tear (flip
+    // strip 0 unconditionally). Other screens ignore it; the default keeps
+    // the old bool behaviour.
+    virtual void set_beam_race_mode(int mode) { set_beam_race(mode != 0); }
     // Slack target (Ar9311Screen only): how long before the commit deadline
     // a picture waits, us. Other screens ignore it.
     virtual void set_slack_target_us(double) {}

@@ -48,6 +48,9 @@ inline constexpr Setting<int> video_halves{"video_halves", 1};
 // Beam racing on the AR9311 screen (display/ar9311_screen.cpp): a picture
 // up from its first strip, tearing allowed. Off by default: it trades a
 // visible tear for ~10 ms, and only helps at 4 strips.
+// 0 off, 1 on (gated: each picture waits for its last strip to arrive in
+// time), 2 tear (strip 0 flips unconditionally - the smoother mode on a
+// noisy link; see round4/beam-robustness-audit.md).
 inline constexpr Setting<int> beam_race{"beam_race", 0};
 // Slack target on the AR9311 screen (display/ar9311_screen.cpp): how long
 // before the commit deadline a picture waits, us. 7000 is the safe default
