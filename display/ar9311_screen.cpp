@@ -583,14 +583,24 @@ class Ar9311Screen final : public PlaneScreen {
             else if (genlock_fallback_.load()) std::snprintf(gl_state, sizeof(gl_state), "FALLBACK err %+d us", genlock_last_err_us_);
             else if (!genlock_send_) std::snprintf(gl_state, sizeof(gl_state), "on, no sender");
             else std::snprintf(gl_state, sizeof(gl_state), "on err %+d us", genlock_last_err_us_);
-            printf("screen lock: slack min %.0f p01 %.0f p05 %.0f p50 %.0f p95 %.0f us (target %.0f), trim %+.1f ppm, camera %+.1f ppm%s, refresh %.2f us, off-median %u, late flips %u, replaced %u, in order %us (held dropped %u), beam %s shown %llu adopted %llu late %llu refused %llu, genlock %s\n",
+            // The HUD latency number, for the log: the overlay that draws it
+            // is the UI, and the UI dies with the slot orphan while beam
+            // racing, so without this there is no latency readout at all in
+            // exactly the mode whose latency most needs measuring. -1: the
+            // air clock is not known yet, no samples this window.
+            float latency_ms = -1;
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                latency_ms = video_stats_.latency_ms;
+            }
+            printf("screen lock: slack min %.0f p01 %.0f p05 %.0f p50 %.0f p95 %.0f us (target %.0f), trim %+.1f ppm, camera %+.1f ppm%s, refresh %.2f us, off-median %u, late flips %u, replaced %u, in order %us (held dropped %u), beam %s shown %llu adopted %llu late %llu refused %llu, latency %.0f ms, genlock %s\n",
                    lock_slacks_.front(), at(0.01), at(0.05), at(0.5), at(0.95), shown_target_us, ppm,
                    clock_lock_.base_ppm(), clock_lock_.estimated() ? "" : " (not yet)", P, lock_late_,
                    lock_missed_vblanks_, lock_replaced_.exchange(0), in_order_s_, held_dropped_.exchange(0),
                    beam_race_ ? "on" : "off", (unsigned long long)early_shown_.exchange(0),
                    (unsigned long long)early_adopted_.exchange(0),
                    (unsigned long long)early_late_.exchange(0),
-                   (unsigned long long)early_refused_.exchange(0), gl_state);
+                   (unsigned long long)early_refused_.exchange(0), double(latency_ms), gl_state);
             lock_missed_vblanks_ = 0;
             in_order_s_ = 0;
             lock_slacks_.clear();
