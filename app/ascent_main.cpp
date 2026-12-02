@@ -300,11 +300,12 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
         DvrSink recording_sink(codec,recorder,{},[&]{return settings.get(dvr::setting::dvr_strip_tracks);});
         // One strip's recording per strip, on that strip's VideoOut: each
         // strip to its own track of the one .mp4, in strip order.
-        dvr::StripDvrSink strip_sinks[4]{
+        dvr::StripDvrSink strip_sinks[5]{
             {codec,recorder,0,[&]{return settings.get(dvr::setting::dvr_strip_tracks);}},
             {codec,recorder,1,[&]{return settings.get(dvr::setting::dvr_strip_tracks);}},
             {codec,recorder,2,[&]{return settings.get(dvr::setting::dvr_strip_tracks);}},
             {codec,recorder,3,[&]{return settings.get(dvr::setting::dvr_strip_tracks);}},
+            {codec,recorder,4,[&]{return settings.get(dvr::setting::dvr_strip_tracks);}},
         };
         Ar8030Link link(radio_model, o.link, settings, codec, receiver.decoder, &stop);
         // Genlock's phase error goes from the display's ClockLock update to
@@ -318,7 +319,7 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
         // takes it, and when its kestrel-air restarts.
         receiver.screen->set_tdd_phase_sender([&link](int on) { link.request_setting(radio::CAM_TDD_PHASE, on); });
         link.add_video_sink(&recording_sink);
-        for(int k=0;k<4;++k) link.set_strip_sink(k,&strip_sinks[k]);
+        for(int k=0;k<5;++k) link.set_strip_sink(k,&strip_sinks[k]);
         // Strips (kestrel-air's, the P1's): each decoded by a Wave5 decoder of
         // its own straight into its rows of the whole picture (fpvOS kernel
         // patch 0037), the live decoder letting go of the hardware meanwhile.

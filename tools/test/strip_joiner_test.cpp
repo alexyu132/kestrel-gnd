@@ -128,8 +128,8 @@ static std::shared_ptr<DecodedUnit> strip_pic(int64_t pic, uint32_t h, int fd) {
     return d;
 }
 
-// The air unit's strips at 1080 rows (16 past each join): 2, 3 and 4 of them.
-static const uint32_t k2[2] = {592, 520}, k3[3] = {416, 368, 360}, k4[4] = {336, 288, 288, 264};
+// The air unit's strips at 1080 rows (16 past each join): 2, 3, 4 and 5 of them.
+static const uint32_t k2[2] = {592, 520}, k3[3] = {416, 368, 360}, k4[4] = {336, 288, 288, 264}, k5[5] = {272, 288, 224, 224, 200};
 // Two strips of an 864-row picture.
 static const uint32_t k2_864[2] = {448, 448};
 
@@ -162,6 +162,8 @@ static void test_counts_and_sizes() {
     CHECK(f.run(3, k3, 30) == 29);
     CHECK(f.run(4, k4, 30) == 29);
     CHECK(f.run(2, k2, 30) == 29);
+    CHECK(f.run(5, k5, 30) == 29);
+    CHECK(sink->h == 1080);
     CHECK(sink->flushes == flushes);
     CHECK(sink->epochs == epochs);
     CHECK(sink->wrong == 0);

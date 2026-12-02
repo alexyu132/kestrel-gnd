@@ -99,7 +99,7 @@ void StreamRecorder::run() {
     // already stored; a track whose sets arrive late gets its writer when
     // they do. Telemetry rides on track 0 only, and state_.frames counts
     // track 0's pictures, so the numbers still read as pictures.
-    static constexpr int kMaxStrips = 4;
+    static constexpr int kMaxStrips = 5;
     std::vector<mp4_h26x_writer_t> strip_video(kMaxStrips);
     std::vector<bool> strip_ready(kMaxStrips, false);
     std::vector<std::vector<std::vector<uint8_t>>> strip_params(kMaxStrips);

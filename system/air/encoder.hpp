@@ -56,9 +56,9 @@ static inline int ar_antiflicker_index(int hz) {
 }
 // Strips: each picture encoded and sent as strips of rows, the top one out of
 // the air unit's encoder sooner (ar8030_strips; OFF: whole pictures).
-static const int kArStripsVals[]     = { 1, 2, 3, 4 };
-static const char* kArStripsLabels[] = { "OFF", "2", "3", "4" };
-static const int kArStripsCount = 4;
+static const int kArStripsVals[]     = { 1, 2, 3, 4, 5 };
+static const char* kArStripsLabels[] = { "OFF", "2", "3", "4", "5" };
+static const int kArStripsCount = 5;
 // Early Strip: how far into each strip the air unit's encoder starts on it,
 // as a share of the strip's rows (ar8030_early_strip_frac; OFF: marks at each
 // strip's last row, as before). 65% is today's behaviour; 55-60% is bench
