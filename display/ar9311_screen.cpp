@@ -332,6 +332,20 @@ class Ar9311Screen final : public PlaneScreen {
     // Racing is live: the mode is on and degraded mode has not suspended
     // it. The decoder thread reads this in queue_frame.
     bool racing_live() const { return beam_race_.load() && !beam_degraded_.load(); }
+    // Adaptive beam slack (run thread only, counted in clock_lock_tick):
+    // the 4 ms beam target is the knee of the repeat curve. A late flip
+    // in a second loosens the target to 6 ms (one step, ~+2 ms latency,
+    // ~3x fewer repeats on a typical link); 60 clean seconds tighten it
+    // back to 4 ms. Slow in both directions: the lock re-converges over
+    // ~10 s per step, so this is a seconds-scale stabiliser, not a
+    // per-picture control. Only the beam target moves - the whole-picture
+    // target (HUD slack toggle) is never touched. Genlock follows
+    // beam_slack_us, so a loosened target is held by genlock too. The
+    // /tmp/kestrel-screenlock-target-us hook runs after this and wins
+    // while it exists (an explicit manual override).
+    bool beam_slack_loose_ = false;
+    unsigned beam_slack_clean_s_ = 0;
+    unsigned beam_slack_late_ = 0; // late flips this second
     // Whole-picture slack target from the HUD (DISPLAY > ADVANCED > Slack
     // Target), us. Remembered while beam racing (the lock then runs at
     // beam_slack_us) and applied when racing stops and after a lock reset.
@@ -537,7 +551,7 @@ class Ar9311Screen final : public PlaneScreen {
         // Late: ready past the deadline the slack's median aims at.
         unsigned near = 0;
         for (const double x : slacks) {
-            if (std::fabs(x - median) > P / 2) ++lock_late_;
+            if (std::fabs(x - median) > P / 2) { ++lock_late_; ++beam_slack_late_; }
             if (x < kNearUs || x > P - kNearUs) ++near;
         }
         // Beam racing shows newest immediately; holding pictures in order
@@ -550,7 +564,40 @@ class Ar9311Screen final : public PlaneScreen {
             set_in_order(false);
         }
         if (in_order_) ++in_order_s_;
-        if (access("/tmp/kestrel-screenlock-off", F_OK) == 0) return;
+        // Adaptive beam slack (this body runs once a second). Up fast on
+        // any late flip, down slow after 60 clean seconds - the hysteresis
+        // is the point: a per-picture or per-second target would chase the
+        // jitter and add its own cadence. set_target_us while racing
+        // writes beam_slack_us (the live target); while degraded the
+        // ClockLock runs at the whole-picture target and this is skipped.
+        if (beam_race_ && !beam_degraded_.load()) {
+            if (beam_slack_late_ > 0) {
+                if (!beam_slack_loose_) {
+                    beam_slack_loose_ = true;
+                    clock_lock_.set_target_us(6000);
+                    printf("display: beam slack loosened to 6 ms (late flip)\n");
+                }
+                beam_slack_clean_s_ = 0;
+            } else if (beam_slack_loose_ && ++beam_slack_clean_s_ >= 60) {
+                beam_slack_loose_ = false;
+                beam_slack_clean_s_ = 0;
+                clock_lock_.set_target_us(4000);
+                printf("display: beam slack tightened to 4 ms (60 clean seconds)\n");
+            }
+        } else {
+            // Degraded or racing off: the loosened level survives (P2
+            // leaves beam_slack_us untouched by a degrade), so keep the
+            // flag - clearing it here would desync it from the live 6 ms
+            // target and the beam target would stick at 6 ms after a
+            // restore or an off/on cycle, until the next late flip
+            // re-armed it. The clean-second count restarts: the 60 s
+            // must be clean racing seconds.
+            beam_slack_clean_s_ = 0;
+        }
+        beam_slack_late_ = 0;
+        // The lock is held off by the test hook: no judgement this second
+        // either (see above - the degrade counters reset with the return).
+        if (access("/tmp/kestrel-screenlock-off", F_OK) == 0) { degrade_torn_ = degrade_refused_ = 0; return; }
         // Test hook: another target slack.
         if (FILE *f = std::fopen("/tmp/kestrel-screenlock-target-us", "r")) {
             double us = 0;
