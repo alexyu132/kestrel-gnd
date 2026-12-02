@@ -723,30 +723,50 @@ class Ar9311Screen final : public PlaneScreen {
         return next > kLeadUs ? next - kLeadUs : 0;
     }
     void wait_flip(uint64_t cookie, uint32_t fb) {
+        // One 3 s budget for the whole wait, however it is spent: a poll
+        // can wake on an event that is not this flip's (or a read can
+        // return before this flip's event has arrived), and failing the
+        // session on the first such read would restart the whole
+        // receiver for a transient - the screen thread exits, the
+        // supervisor restarts the process, and the feed drops to about
+        // a frame per restart cycle. So keep polling until the matching
+        // event arrives or the budget runs out.
+        const uint64_t deadline_us = clock_us() + 3000000;
         pollfd p{fd_, POLLIN, 0};
-        int r;
-        do {
-            r = poll(&p, 1, 3000);
-        } while (r < 0 && errno == EINTR);
-        if (r <= 0 || !(p.revents & POLLIN))
-            throw std::runtime_error("HDMI flip timed out");
-        alignas(drm_event_vblank) char events[1024];
-        const ssize_t n = read(fd_, events, sizeof(events));
-        for (size_t at = 0; n > 0 && at + sizeof(drm_event) <= size_t(n);) {
-            auto *e = reinterpret_cast<drm_event *>(events + at);
-            if (e->length < sizeof(*e) || e->length > size_t(n) - at)
-                break;
-            if (e->type == DRM_EVENT_FLIP_COMPLETE && e->length >= sizeof(drm_event_vblank) &&
-                reinterpret_cast<drm_event_vblank *>(e)->user_data == cookie) {
-                auto* vblank = reinterpret_cast<drm_event_vblank *>(e);
-                const uint64_t at_us = uint64_t(vblank->tv_sec) * 1000000 + vblank->tv_usec;
-                if (ltrace::on()) ltrace::rec(ltrace::kFlipDone, clock_us(), fb, at_us);
-                last_vblank_us_ = at_us;
-                return;
+        for (;;) {
+            const uint64_t now = clock_us();
+            if (now >= deadline_us)
+                throw std::runtime_error("HDMI flip timed out");
+            const int timeout_ms = int(std::min<uint64_t>((deadline_us - now + 999) / 1000, 3000));
+            int r;
+            do {
+                r = poll(&p, 1, timeout_ms);
+            } while (r < 0 && errno == EINTR);
+            if (r <= 0 || !(p.revents & POLLIN))
+                throw std::runtime_error("HDMI flip timed out");
+            alignas(drm_event_vblank) char events[1024];
+            const ssize_t n = read(fd_, events, sizeof(events));
+            if (n < 0 && (errno == EINTR || errno == EAGAIN))
+                continue;  // nothing (yet): poll again inside the budget
+            if (n <= 0)
+                throw std::runtime_error("HDMI flip timed out");
+            for (size_t at = 0; at + sizeof(drm_event) <= size_t(n);) {
+                auto *e = reinterpret_cast<drm_event *>(events + at);
+                if (e->length < sizeof(*e) || e->length > size_t(n) - at)
+                    break;
+                if (e->type == DRM_EVENT_FLIP_COMPLETE && e->length >= sizeof(drm_event_vblank) &&
+                    reinterpret_cast<drm_event_vblank *>(e)->user_data == cookie) {
+                    auto* vblank = reinterpret_cast<drm_event_vblank *>(e);
+                    const uint64_t at_us = uint64_t(vblank->tv_sec) * 1000000 + vblank->tv_usec;
+                    if (ltrace::on()) ltrace::rec(ltrace::kFlipDone, clock_us(), fb, at_us);
+                    last_vblank_us_ = at_us;
+                    return;
+                }
+                at += e->length;
             }
-            at += e->length;
+            // Events, but not this flip's: its event is still on its way
+            // (or sat past this read) - poll again inside the budget.
         }
-        throw std::runtime_error("missing matching HDMI flip completion");
     }
 
   public:
@@ -1135,6 +1155,19 @@ class Ar9311Screen final : public PlaneScreen {
                     }
                     frame.reset();
                     std::unique_lock<std::mutex> lock(mutex_);
+                    // The UI update claimed above rides the next commit
+                    // instead: its buffer goes back to Ready, not Pending.
+                    // Pending has no other exit (only the current
+                    // iteration's next_ui is restored, at the adopt branch
+                    // or the commit below), so leaving it claimed orphans
+                    // the slot - and once two slots are orphaned,
+                    // overlay_damage can never find a Free/Ready slot
+                    // again and the menu freezes while video keeps going.
+                    // At most one slot is claimed per iteration (an upload
+                    // demotes every other Ready slot to Free), so this is
+                    // the one in next_ui, when one was claimed.
+                    if (next_ui != active_ui && next_ui >= 0)
+                        slots_[next_ui] = Slot::Ready;
                     wake_.wait_for(lock, std::chrono::milliseconds(2));
                     continue;
                 }
