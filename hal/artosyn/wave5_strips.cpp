@@ -181,6 +181,17 @@ bool Wave5Strips::keyframe_in(int k) const {
 // before a keyframe, and a backlog past its limits dropped for the next one.
 void Wave5Strips::feed(int k, const uint8_t* data, int len, int64_t pts, uint64_t recv, uint8_t nal, uint32_t enc,
                        uint32_t proc, bool key, SliceTimesPtr times) {
+    // Largest strip packet offered, for the kPacketBytes decision (see the
+    // member): recorded before the kPacketBytes drop, so a packet over
+    // 512 KB is seen too. The assembled packet the decoder takes is this
+    // plus the parameter sets (tens of bytes in practice), so the max len
+    // is the number that must fit.
+    if (k >= 0 && k < kMax && len > 0) {
+        const size_t l = (size_t)len;
+        size_t prev = max_packet_bytes_.load(std::memory_order_relaxed);
+        while (l > prev && !max_packet_bytes_.compare_exchange_weak(prev, l, std::memory_order_relaxed)) {
+        }
+    }
     if (k < 0 || k >= kMax || len <= 0 || (size_t)len > kPacketBytes) return;
     const bool hevc = codec_ == VideoCodec::H265;
     // A recording playing has the screen and the decoder: live strips shown
@@ -251,6 +262,7 @@ void Wave5Strips::begin() {
     n_ = ov_ = 0;
     begin_us_ = get_time_us();
     alloc_since_us_ = 0;
+    max_packet_bytes_.store(0, std::memory_order_relaxed);
     main_.hold(true);
     printf("strips: decoded in place - the whole-picture decoder lets go of the hardware meanwhile\n");
 }
@@ -987,9 +999,14 @@ void Wave5Strips::log_stats() {
         printf("; whole-picture decoder %s\n", main_.released() ? "let go" : "still running");
     }
     if (joined_ || incomplete_ || decodes_)
+        // The span is the strip stagger the beam gate races (0.00 before
+        // the first sampled picture: strip 0 finishing last samples
+        // nothing); the max packet is the running max since begin(), the
+        // number the kPacketBytes 512 -> 256 KB decision needs.
         printf("strips: %lu pictures of %d strips in 5 s, %lu given up (a strip lost or late), %lu waits for a "
-               "buffer, %lu decode errors; %.2f ms a strip\n",
-               joined_, n_, incomplete_, waits_, errors_, decodes_ ? decode_us_ / 1000.0 / decodes_ : 0.0);
+               "buffer, %lu decode errors; %.2f ms a strip, span %.2f ms, max packet %zu KB\n",
+               joined_, n_, incomplete_, waits_, errors_, decodes_ ? decode_us_ / 1000.0 / decodes_ : 0.0,
+               span_ewma_us_ / 1000.0, (size_t)(max_packet_bytes_.load(std::memory_order_relaxed) / 1024));
     if (loops_ > 100000) {   // ~4 a strip is the norm (2400 at 2 strips): flag a busy loop
         printf("strips: busy - %lu loops in 5 s; woken by packets %lu", loops_, woke_[0]);
         for (int k = 0; k < n_; k++) printf(", strip %d's decoder %lu (events 0x%x)", k, woke_[k + 1], woke_ev_[k + 1]);

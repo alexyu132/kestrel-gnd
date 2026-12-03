@@ -342,14 +342,22 @@ class Ar9311Screen final : public PlaneScreen {
     // Adaptive beam slack (run thread only, counted in clock_lock_tick):
     // the 4 ms beam target is the knee of the repeat curve. A late flip
     // in a second loosens the target to 6 ms (one step, ~+2 ms latency,
-    // ~3x fewer repeats on a typical link); 60 clean seconds tighten it
-    // back to 4 ms. Slow in both directions: the lock re-converges over
-    // ~10 s per step, so this is a seconds-scale stabiliser, not a
-    // per-picture control. Only the beam target moves - the whole-picture
-    // target (HUD slack toggle) is never touched. Genlock follows
-    // beam_slack_us, so a loosened target is held by genlock too. The
-    // /tmp/kestrel-screenlock-target-us hook runs after this and wins
-    // while it exists (an explicit manual override).
+    // ~3x fewer repeats on a typical link); 60 net clean seconds tighten
+    // it back to 4 ms. Net, not consecutive: at the loosened 6 ms target
+    // the repeat rate is ~0.1/s, so a clean second has probability ~0.9
+    // and 60 consecutive clean seconds would need ~4000 s of flight to
+    // occur once - the old rule never fired on a real link and the target
+    // sat at 6 ms. Net counting (clean second +1, dirty second -1,
+    // floor 0) accumulates 60 in ~74 s on a typical link, while a
+    // net-dirty link (late rate above ~0.7/s, a dirty second more often
+    // than a clean one) never accumulates at all - that is the hysteresis
+    // that keeps the target from oscillating. Slow in both directions:
+    // the lock re-converges over ~10 s per step, so this is a
+    // seconds-scale stabiliser, not a per-picture control. Only the beam
+    // target moves - the whole-picture target (HUD slack toggle) is never
+    // touched. Genlock follows beam_slack_us, so a loosened target is
+    // held by genlock too. The /tmp/kestrel-screenlock-target-us hook runs
+    // after this and wins while it exists (an explicit manual override).
     bool beam_slack_loose_ = false;
     unsigned beam_slack_clean_s_ = 0;
     unsigned beam_slack_late_ = 0; // late flips this second
@@ -592,24 +600,33 @@ class Ar9311Screen final : public PlaneScreen {
         }
         if (in_order_) ++in_order_s_;
         // Adaptive beam slack (this body runs once a second). Up fast on
-        // any late flip, down slow after 60 clean seconds - the hysteresis
-        // is the point: a per-picture or per-second target would chase the
-        // jitter and add its own cadence. set_target_us while racing
-        // writes beam_slack_us (the live target); while degraded the
-        // ClockLock runs at the whole-picture target and this is skipped.
+        // any late flip, down slow after 60 net clean seconds - the
+        // hysteresis is the point: a per-picture or per-second target
+        // would chase the jitter and add its own cadence. Net means a
+        // clean second adds one and a dirty second takes one away (floor
+        // 0), counted since the loosen: 60 consecutive clean seconds is
+        // unreachable on a real link (~4000 s expected at the loosened
+        // rate), while 60 net takes ~74 s on a typical link and never
+        // accumulates on a net-dirty one. The loosen is unchanged: any
+        // late flip loosens at once and restarts the count. set_target_us
+        // while racing writes beam_slack_us (the live target); while
+        // degraded the ClockLock runs at the whole-picture target and this
+        // is skipped.
         if (beam_race_ && !beam_degraded_.load()) {
             if (beam_slack_late_ > 0) {
                 if (!beam_slack_loose_) {
                     beam_slack_loose_ = true;
                     clock_lock_.set_target_us(6000);
                     printf("display: beam slack loosened to 6 ms (late flip)\n");
+                    beam_slack_clean_s_ = 0;
+                } else if (beam_slack_clean_s_ > 0) {
+                    --beam_slack_clean_s_;
                 }
-                beam_slack_clean_s_ = 0;
             } else if (beam_slack_loose_ && ++beam_slack_clean_s_ >= 60) {
                 beam_slack_loose_ = false;
                 beam_slack_clean_s_ = 0;
                 clock_lock_.set_target_us(4000);
-                printf("display: beam slack tightened to 4 ms (60 clean seconds)\n");
+                printf("display: beam slack tightened to 4 ms (60 net clean seconds)\n");
             }
         } else {
             // Degraded or racing off: the loosened level survives (P2
@@ -731,11 +748,24 @@ class Ar9311Screen final : public PlaneScreen {
                 std::lock_guard<std::mutex> lock(mutex_);
                 latency_ms = video_stats_.latency_ms;
             }
+            // Beam racing state for the log: the mode alone does not say
+            // whether racing is currently suspended by degraded mode (30 s
+            // whole-picture stretches), so a 5 s line with shown 0 cannot
+            // tell degraded apart from no early units. The remaining time
+            // is what the next lines count down.
+            char beam_state[64];
+            if (!beam_race_) std::snprintf(beam_state, sizeof(beam_state), "off");
+            else if (beam_degraded_.load()) {
+                const long long remain_s =
+                    (long long)((degrade_until_us_ > now ? degrade_until_us_ - now : 0) / 1000000);
+                std::snprintf(beam_state, sizeof(beam_state), "%s degraded %llds left",
+                              beam_tear_ ? "tear" : "on", remain_s);
+            } else std::snprintf(beam_state, sizeof(beam_state), "%s", beam_tear_ ? "tear" : "on");
             printf("screen lock: slack min %.0f p01 %.0f p05 %.0f p50 %.0f p95 %.0f us (target %.0f), trim %+.1f ppm, camera %+.1f ppm%s, refresh %.2f us, off-median %u, late flips %u, replaced %u, in order %us (held dropped %u), beam %s shown %llu adopted %llu late %llu refused %llu, latency %.0f ms, genlock %s, n3 %s\n",
                    lock_slacks_.front(), at(0.01), at(0.05), at(0.5), at(0.95), shown_target_us, ppm,
                    clock_lock_.base_ppm(), clock_lock_.estimated() ? "" : " (not yet)", P, lock_late_,
                    lock_missed_vblanks_, lock_replaced_.exchange(0), in_order_s_, held_dropped_.exchange(0),
-                   beam_race_ ? (beam_tear_ ? "tear" : "on") : "off", (unsigned long long)early_shown_.exchange(0),
+                   beam_state, (unsigned long long)early_shown_.exchange(0),
                    (unsigned long long)early_adopted_.exchange(0),
                    (unsigned long long)early_late_.exchange(0),
                    (unsigned long long)early_refused_.exchange(0), double(latency_ms), gl_state, n3_state);

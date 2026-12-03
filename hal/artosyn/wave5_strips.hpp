@@ -199,6 +199,12 @@ private:
     // picture's early ETA (an EWMA over finished pictures).
     uint64_t span_ewma_us_ = 0;
     unsigned span_samples_ = 0;
+    // Largest strip packet (one NAL unit) offered to feed() since begin(),
+    // for the kPacketBytes 512 -> 256 KB decision (memory-savings.md §5).
+    // feed() runs on the video thread, log_stats() on this thread: atomic.
+    // A running max, not a 5 s window: the decision needs the peak over a
+    // flight. Reset in begin().
+    std::atomic<size_t> max_packet_bytes_{0};
     // This thread's loops in 5 s, and what woke each: a packet, or decoder k
     // (its poll events, ORed): a busy loop shows as loops far above ~2 per strip.
     unsigned long loops_ = 0, woke_[kMax + 1] = {};
