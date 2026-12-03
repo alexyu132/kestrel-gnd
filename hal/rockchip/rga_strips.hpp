@@ -23,7 +23,7 @@ public:
     void strip(int k, bool last, int ov, std::shared_ptr<DecodedUnit> du) override;
     void drop() override;
 private:
-    static constexpr int kStrips = 5;
+    static constexpr int kStrips = 4;
     // Pictures in flight: the one being joined, the one on screen, the one
     // before it (the scan-out may still read it) and a recording's.
     static constexpr int kSlots = 6;
@@ -62,7 +62,7 @@ private:
     uint32_t rows_[kStrips] = {};           // each strip's height, as last decoded
     // The picture each strip last said its height in, and the one since which
     // all must have (a height or the count changed): the layout waits till then.
-    int64_t rows_pic_[kStrips] = {-1, -1, -1, -1, -1};
+    int64_t rows_pic_[kStrips] = {-1, -1, -1, -1};
     int64_t layout_pic_ = -1;
     void forget_count();
     // The strips a picture has, as the last one to say so said (each strip

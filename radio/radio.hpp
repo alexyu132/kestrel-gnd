@@ -154,7 +154,7 @@ struct RfControl { int field; int value; int fixed_mhz; };   // RfField; fixed_m
 struct MaxBitrate { int kbps; };
 struct MaxExposure { int us; };        // 0: no cap
 struct AntiFlicker { int hz; };        // 50 or 60 Hz mains, 0: off
-struct Strips { int n; };              // 1: whole pictures, 2-5 strips
+struct Strips { int n; };              // 1: whole pictures, 2-4 strips
 struct EarlyStripFrac { int frac; };    // per mille (0: off, else 550..850)
 struct MaxBandwidth { int mhz; };      // 0: no cap
 struct Firmware { int firmware; };

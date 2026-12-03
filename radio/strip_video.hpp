@@ -18,7 +18,7 @@
 namespace radio {
 class StripVideo {
 public:
-    static constexpr int kMax = 5;
+    static constexpr int kMax = 4;
     // A hardware decoder whose pictures go to sink, running until *stop.
     using MakeDecoder = std::function<std::unique_ptr<Vdec>(std::function<void(std::shared_ptr<DecodedUnit>)> sink,
                                                             std::atomic<bool>* stop)>;

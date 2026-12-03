@@ -927,7 +927,7 @@ class Ar9311Screen final : public PlaneScreen {
     // time the last strip has not even been fed yet, so there is no ETA
     // to judge by.
     bool early_safe(const DecodedUnit *du, uint64_t now) {
-        if (!row_time_us_ || !du->slices || du->slices->expected < 2 || du->slices->expected > 5) return false;
+        if (!row_time_us_ || !du->slices || du->slices->expected < 2 || du->slices->expected > 4) return false;
         const uint64_t eta = du->bottom_eta_us ? du->bottom_eta_us->load() : 0;
         if (!eta || eta == ~uint64_t(0)) return false;  // the rest not even fed yet: wait for the whole picture
         const uint32_t last_row = du->slices->s[du->slices->expected - 1].row;

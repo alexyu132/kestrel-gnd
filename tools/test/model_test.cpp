@@ -346,8 +346,6 @@ static void commands_test(Rig& b, HudLike& h) {
     CHECK(st.get(rs::ar8030_strips) == 2);
     const Ticket ts = b.model.encoder().set_strips(4);
     CHECK(ts.value == 4 && st.get(rs::ar8030_strips) == 4);
-    const Ticket ts5 = b.model.encoder().set_strips(5);
-    CHECK(ts5.value == 5 && st.get(rs::ar8030_strips) == 5);
     b.model.take_commands(f);
     // The air unit's info: published by the radio, read without its lock,
     // its capabilities named.

@@ -24,7 +24,7 @@ StripVideo::~StripVideo() {
 bool StripVideo::make_strip(int k) {
     Strip& s = strip_[k];
     if (s.out) return true;
-    static const char* const tags[kMax] = {"strip0", "strip1", "strip2", "strip3", "strip4"};
+    static const char* const tags[kMax] = {"strip0", "strip1", "strip2", "strip3"};
     std::unique_ptr<Vdec> dec;
     if (decode_enabled_) dec = joiner_->decoder(k);
     if (decode_enabled_ && !dec) {

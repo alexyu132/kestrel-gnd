@@ -49,7 +49,7 @@ namespace hal {
 // (the lower, normally: it comes later). The planes are hp rows tall, enough
 // for every strip's coded rows; the picture shown is w x h.
 struct StripLayout {
-    static constexpr int kMax = 5;
+    static constexpr int kMax = 4;
     int n = 0;
     uint32_t w = 0, h = 0, hp = 0;
     uint32_t origin[kMax] = {};
