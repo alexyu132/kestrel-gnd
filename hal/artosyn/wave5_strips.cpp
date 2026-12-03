@@ -998,11 +998,15 @@ void Wave5Strips::log_stats() {
         }
         printf("; whole-picture decoder %s\n", main_.released() ? "let go" : "still running");
     }
-    if (joined_ || incomplete_ || decodes_)
+    if (joined_ || incomplete_ || decodes_ || (active_ && !slot_.empty()))
         // The span is the strip stagger the beam gate races (0.00 before
         // the first sampled picture: strip 0 finishing last samples
         // nothing); the max packet is the running max since begin(), the
-        // number the kPacketBytes 512 -> 256 KB decision needs.
+        // number the kPacketBytes 512 -> 256 KB decision needs. The last
+        // term is the point: when the strips are up but nothing came out
+        // in 5 s, the zeros are the signal (a stalled or starved link),
+        // and without this line the log goes silent exactly when the link
+        // is dead - the state a black screen leaves behind.
         printf("strips: %lu pictures of %d strips in 5 s, %lu given up (a strip lost or late), %lu waits for a "
                "buffer, %lu decode errors; %.2f ms a strip, span %.2f ms, max packet %zu KB\n",
                joined_, n_, incomplete_, waits_, errors_, decodes_ ? decode_us_ / 1000.0 / decodes_ : 0.0,

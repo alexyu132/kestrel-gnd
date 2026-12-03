@@ -3,7 +3,9 @@
 
 // HUD render profiler. Off unless KESTREL_PROF is set in the environment
 // (the init script passes its environment on), and then every 5 s it prints
-// one line per measure to stdout (/var/log/kestrel-gnd.log):
+// one line per measure to stdout - which the supervisor captures in
+// /run/kestrel-gnd/current.log (not /var/log/kestrel-gnd.log, which does
+// not exist on the goggles):
 //
 //   - time per section of a HUD frame, mean and p99
 //   - renders per second, and what woke each one
