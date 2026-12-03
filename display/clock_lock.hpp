@@ -59,8 +59,19 @@ class ClockLock {
         // Near the target: drift asked per us of error (0.05 chased the
         // slack's jitter: steps every second).
         double gain_per_s = 0.02;
-        double window_s = 60;           // for the camera-rate estimate
-        unsigned min_samples = 8;
+        // The camera-rate estimate fits the slope of phase(t) - integral(trim)
+        // over the last window_s seconds of per-second median slack. 5 s, not
+        // 60: the estimate then forms at ~4 s instead of ~60 s, and phase
+        // convergence is gated by the ~50 s phase tau and the trim slew, not
+        // the estimation window. The 5 s fit is noisier (a 100 ppm rate
+        // difference moves the phase only ~0.5 ms over 5 s), but base_ moves
+        // only 5% toward each fit (~20 s effective time constant), the trim
+        // is slew-limited, and the drift term keeps correcting the phase.
+        // min_samples must be <= window_s + 1: samples arrive once a second
+        // and the window pops anything older, so with a 5 s window the
+        // history never holds 8 samples and the estimate would never form.
+        double window_s = 5;            // for the camera-rate estimate
+        unsigned min_samples = 4;
 
         // Atomics are non-copyable, so Config carries an explicit copy:
         // the targets are copied by load/store, the rest by value.
