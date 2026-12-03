@@ -12,7 +12,9 @@ video plane, including the decoder's coded-height chroma offsets. LVGL publishes
 ARGB8888 to a separate UI plane. The VO display hardware performs alpha blending;
 there is no per-video-frame CPU copy, RGB conversion or software composition.
 
-Three UI scanout buffers separate uploading, pending and active ownership. UI
+Two UI scanout buffers separate uploading from active ownership: the UI
+thread uploads into the free one while the other stays on screen, and the
+claimed buffer in flight to the next commit is the pending one. UI
 uploads run on the UI thread; a stalled UI leaves its last completed buffer
 visible while video continues. One KMS thread commits the latest video and UI
 buffers and holds decoder leases through flip completion. Completed frames are

@@ -260,9 +260,15 @@ class Ar9311Screen final : public PlaneScreen {
         return w > 0 && h > 0 && !(w & 1) && !(h & 1) && w <= 1920 && h <= 1080 &&
                w * 2 >= width_ && w <= width_ * 2 && h * 2 >= height_ && h <= height_ * 2;
     }
-    std::array<Buffer, 3> ui_{};
-    std::array<Slot, 3> slots_{};
-    std::array<base::DamageRows, 3> ui_damage_;
+    // Two UI scanout buffers: one on screen (Active), one being uploaded
+    // (Free -> Writing -> Ready -> Pending). Each is 8192x1080x4 = 8.44 MiB
+    // of CMA (the VO driver forces pitch ALIGN(w,512)*4); a third buffer
+    // would only be slack for a bursty UI thread, and the writer already
+    // drops (or re-uploads into the Ready slot) when none is free.
+    static constexpr int kUiBuffers = 2;
+    std::array<Buffer, kUiBuffers> ui_{};
+    std::array<Slot, kUiBuffers> slots_{};
+    std::array<base::DamageRows, kUiBuffers> ui_damage_;
     bool first_overlay_ = true;
     std::vector<AscentMode> supported_modes_;
     Properties connector_, crtc_, primary_, overlay_;
@@ -962,7 +968,7 @@ class Ar9311Screen final : public PlaneScreen {
     }
 
   public:
-    Ar9311Screen(const std::string &device, bool force, std::atomic<bool> *stop, int width, int height, int hz) : width_(width), height_(height), ui_damage_{{{width,height},{width,height},{width,height}}}, stop_(stop) {
+    Ar9311Screen(const std::string &device, bool force, std::atomic<bool> *stop, int width, int height, int hz) : width_(width), height_(height), ui_damage_{{{width,height},{width,height}}}, stop_(stop) {
         try {
             if (!AscentMode{height,hz}.valid() || AscentMode{height,hz}.width()!=width)
                 throw std::invalid_argument("Unsupported Ascent screen mode");
@@ -1270,13 +1276,13 @@ class Ar9311Screen final : public PlaneScreen {
             std::lock_guard<std::mutex> lock(mutex_);
             if (done_)
                 return;
-            for (int i = 0; i < 3; ++i)
+            for (int i = 0; i < kUiBuffers; ++i)
                 if (slots_[i] == Slot::Free) {
                     slot = i;
                     break;
                 }
             if (slot < 0)
-                for (int i = 0; i < 3; ++i)
+                for (int i = 0; i < kUiBuffers; ++i)
                     if (slots_[i] == Slot::Ready) {
                         slot = i;
                         break;
@@ -1366,7 +1372,7 @@ class Ar9311Screen final : public PlaneScreen {
                     }
                     if (frame && frame == latest_) latest_taken_ = true;  // committed now
                     if (in_order_ && !held_.empty() && frame == held_.front()) held_.pop_front();
-                    for (int i = 0; i < 3; ++i)
+                    for (int i = 0; i < kUiBuffers; ++i)
                         if (slots_[i] == Slot::Ready) {
                             next_ui = i;
                             slots_[i] = Slot::Pending;
