@@ -29,11 +29,15 @@ int write_callback(int64_t offset, const void *buffer, size_t size, void *token)
 // (set_card) and saying when the card stops taking them.
 void DVR::make_writer() {
 	const std::string name = filename.substr(filename.find_last_of('/') + 1);
+	// 8 MiB queued, like the StreamRecorder's writer: under a stalled card
+	// the writer backpressures at the cap instead of growing without bound
+	// (the 64 MiB default would let a stalled card hold 68 MiB with the
+	// recorder's queue). Recording frames drop sooner; video is unaffected.
 	writer.reset(new DvrWriter(fileno(dvr_file), card_dir_, card_dir_.empty() ? "" : name,
 	                           [this](const char* why) {
 		write_failed_ = true;
 		if (on_write_failure_) on_write_failure_(why);
-	}));
+	}, 8u << 20));
 }
 
 // The metadata comment with the recording's own line in it, after the
