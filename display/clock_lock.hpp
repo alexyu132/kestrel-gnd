@@ -44,7 +44,9 @@ class ClockLock {
         std::atomic<double> beam_slack_us{4000};
         // How fast the trim may move: the PCR followed 1-5 ppm/s ramps clean
         // (0 -> 400 -> 0 at 1, +-200 at 5), re-locked at 7.
-        double slew_ppm_per_s = 4.0;
+        // Atomics, like the slack targets: Fast Settle (below) writes them
+        // from the menu thread and update() reads them on the screen thread.
+        std::atomic<double> slew_ppm_per_s{4.0};
         // Once the trim is near where it is wanted: 1 ppm/s, the ramp the
         // PCR followed for minutes without a blink. 4 ppm/s is for catching
         // up only (another air unit, a first run). Held at 4 ppm/s, the
@@ -52,13 +54,13 @@ class ClockLock {
         // 4 ppm jumps (the trim was written once a second) made the PCR
         // slip (0x8397 0x52 -> 0x53) and re-lock every 10-80 s: black. The
         // screen now ramps each second's move over the second as well.
-        double fine_slew_ppm_per_s = 1.0;
+        std::atomic<double> fine_slew_ppm_per_s{1.0};
         double fine_band_ppm = 10;
-        double max_drift_ppm = 200;     // fastest the slack is moved
+        std::atomic<double> max_drift_ppm{200};  // fastest the slack is moved
         double max_trim_ppm = 2500;     // the kernel takes +-3000
         // Near the target: drift asked per us of error (0.05 chased the
         // slack's jitter: steps every second).
-        double gain_per_s = 0.02;
+        std::atomic<double> gain_per_s{0.02};
         // The camera-rate estimate fits the slope of phase(t) - integral(trim)
         // over the last window_s seconds of per-second median slack. 5 s, not
         // 60: the estimate then forms at ~4 s instead of ~60 s, and phase
@@ -78,17 +80,18 @@ class ClockLock {
         Config() = default;
         Config(const Config& o)
             : target_slack_us(o.target_slack_us.load()), beam_slack_us(o.beam_slack_us.load()),
-              slew_ppm_per_s(o.slew_ppm_per_s), fine_slew_ppm_per_s(o.fine_slew_ppm_per_s),
-              fine_band_ppm(o.fine_band_ppm), max_drift_ppm(o.max_drift_ppm),
-              max_trim_ppm(o.max_trim_ppm), gain_per_s(o.gain_per_s),
+              slew_ppm_per_s(o.slew_ppm_per_s.load()), fine_slew_ppm_per_s(o.fine_slew_ppm_per_s.load()),
+              fine_band_ppm(o.fine_band_ppm), max_drift_ppm(o.max_drift_ppm.load()),
+              max_trim_ppm(o.max_trim_ppm), gain_per_s(o.gain_per_s.load()),
               window_s(o.window_s), min_samples(o.min_samples) {}
         Config& operator=(const Config& o) {
             if (this == &o) return *this;
             target_slack_us.store(o.target_slack_us.load());
             beam_slack_us.store(o.beam_slack_us.load());
-            slew_ppm_per_s = o.slew_ppm_per_s; fine_slew_ppm_per_s = o.fine_slew_ppm_per_s;
-            fine_band_ppm = o.fine_band_ppm; max_drift_ppm = o.max_drift_ppm;
-            max_trim_ppm = o.max_trim_ppm; gain_per_s = o.gain_per_s;
+            slew_ppm_per_s.store(o.slew_ppm_per_s.load());
+            fine_slew_ppm_per_s.store(o.fine_slew_ppm_per_s.load());
+            fine_band_ppm = o.fine_band_ppm; max_drift_ppm.store(o.max_drift_ppm.load());
+            max_trim_ppm = o.max_trim_ppm; gain_per_s.store(o.gain_per_s.load());
             window_s = o.window_s; min_samples = o.min_samples;
             return *this;
         }
@@ -156,14 +159,20 @@ class ClockLock {
         // Toward the target without crossing the deadline: the error is taken
         // inside [0, refresh), never round it. As fast as can still be undone
         // in time at the trim's slew (stopping distance v^2 / 2a), slower near
-        // the target.
+        // the target. The retune fields are atomics (Fast Settle writes them
+        // from the menu thread): one load each, so this second's step uses
+        // one consistent preset even if the toggle flips mid-second.
+        const double slew = c_.slew_ppm_per_s.load();
+        const double fine_slew = c_.fine_slew_ppm_per_s.load();
+        const double max_drift = c_.max_drift_ppm.load();
+        const double gain = c_.gain_per_s.load();
         const double err = target_us() - slack_us;
-        const double room = std::sqrt(2 * c_.slew_ppm_per_s * std::fabs(err)) * 0.7;
+        const double room = std::sqrt(2 * slew * std::fabs(err)) * 0.7;
         const double drift =
-            std::copysign(std::min({c_.max_drift_ppm, room, c_.gain_per_s * std::fabs(err)}), err);
+            std::copysign(std::min({max_drift, room, gain * std::fabs(err)}), err);
         const double want = clamp_trim((estimated_ ? base_ : trim_) + drift);
         const bool far = std::fabs(want - trim_) > c_.fine_band_ppm;
-        const double step = (far ? c_.slew_ppm_per_s : c_.fine_slew_ppm_per_s) * dt;
+        const double step = (far ? slew : fine_slew) * dt;
         trim_ += std::clamp(want - trim_, -step, step);
         return trim_;
     }
@@ -175,6 +184,28 @@ class ClockLock {
     // collapses and the 4 ms beam target is safe with or without beam
     // racing; the screen uses it as the genlock target.
     double beam_target_us() const { return c_.beam_slack_us.load(); }
+    // Fast Settle (HUD: DISPLAY > ADVANCED > Fast Settle): the
+    // clock-lock-gain-test retune, applied LIVE. The retune fields are
+    // atomics, read on the screen thread in update(), so the running lock
+    // picks the new gain and slew up at its next one-second update - no
+    // link-up or restart. Standard is today's values (gain 0.02/s, slew
+    // 4/1 ppm/s, drift cap 200 ppm); Fast is the test branch's (gain
+    // 0.06/s, slew 20/2 ppm/s, drift cap 500 ppm). The 0.05 estimate blend
+    // and the +-2500 ppm trim cap are unchanged in both presets, as are
+    // the 5 s window and min_samples 4.
+    void set_fast_settle(bool fast) {
+        if (fast) {
+            c_.gain_per_s.store(0.06);
+            c_.slew_ppm_per_s.store(20.0);
+            c_.fine_slew_ppm_per_s.store(2.0);
+            c_.max_drift_ppm.store(500);
+        } else {
+            c_.gain_per_s.store(0.02);
+            c_.slew_ppm_per_s.store(4.0);
+            c_.fine_slew_ppm_per_s.store(1.0);
+            c_.max_drift_ppm.store(200);
+        }
+    }
     // The /tmp/kestrel-screenlock-target-us hook sets whichever target is
     // live: the beam one while racing, the whole-picture one otherwise.
     void set_target_us(double us) {

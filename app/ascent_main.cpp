@@ -276,6 +276,11 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
         // frame instead. Its sender is wired once the link exists, below;
         // the screen sends the change at once when it is toggled.
         receiver.screen->set_tdd_phase(settings.get(display::setting::tdd_phase) != 0);
+        // Fast Settle (saved setting): the clock lock's trim-step retune.
+        // Applies live - the running lock picks it up at its next
+        // one-second update - and a fresh lock keeps it (the screen
+        // re-applies it in clock_lock_start).
+        receiver.screen->set_fast_settle(settings.get(display::setting::clock_lock_fast_settle) != 0);
         auto preview_sink=std::make_shared<PreviewSink>(thumbnails,receiver.screen);
         auto source_decoder=std::make_shared<hal::SourceDecoder>([&] {
             return platform::make_software_decoder(o.platform,codec,preview_sink,&stop);
@@ -521,6 +526,14 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
                 receiver.screen->set_tdd_phase(on);
                 return std::string(on ? "TDD Phase on - the camera chases the radio's TDD frame; genlock stands down"
                                       : "TDD Phase off - genlock may resume");
+            }
+            if(id=="fast_settle") {
+                const bool on = value != 0;
+                settings.set(display::setting::clock_lock_fast_settle, on ? 1 : 0);
+                settings.flush();
+                receiver.screen->set_fast_settle(on);
+                return std::string(on ? "Fast settle on - live: the lock retunes at its next 1 s update, settling in ~35-47 s; watch the first minute for black flashes"
+                                      : "Fast settle off - live: the lock is back to today's gain and slew at its next 1 s update");
             }
             if(id=="dvr_mode") {
                 const bool on = value != 0;
@@ -818,6 +831,11 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
                 tdd_phase_control.reason=telemetry.link_valid(now)
                     ? "This air unit does not take TDD Phase (it never said tddphase=1)."
                     : "Connect an air unit that takes TDD Phase.";
+            auto& fast_settle_control=model.backend.controls["fast_settle"];
+            fast_settle_control={}; fast_settle_control.known=true; fast_settle_control.enabled=true;
+            fast_settle_control.value=settings.get(display::setting::clock_lock_fast_settle);
+            fast_settle_control.text=fast_settle_control.value ? "FAST" : "STANDARD";
+            fast_settle_control.choices={{0,"STANDARD"},{1,"FAST"}};
             auto& dvr_mode_control=model.backend.controls["dvr_mode"];
             dvr_mode_control={}; dvr_mode_control.known=true; dvr_mode_control.enabled=true;
             dvr_mode_control.value=settings.get(dvr::setting::dvr_strip_tracks) ? 1 : 0;

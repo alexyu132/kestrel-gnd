@@ -73,6 +73,15 @@ inline constexpr Setting<int> genlock{"genlock", 0};
 // it on. Needs a kestrel-air air unit that says tddphase=1. While it is
 // on, genlock stands down: exactly one loop owns the camera VTS.
 inline constexpr Setting<int> tdd_phase{"tdd_phase", 0};
+// Fast Settle (DISPLAY > ADVANCED): the clock lock's trim-step retune
+// (display/clock_lock.hpp) - gain 0.02 -> 0.06/s, slew 4/1 -> 20/2 ppm/s,
+// drift cap 200 -> 500 ppm - so the panel lock settles in ~35-47 s instead
+// of ~90-150 s. 0 Standard (today's values), 1 Fast. Applies live: the
+// running lock picks the new gain and slew up at its next one-second
+// update, no link-up needed. The settled trim swings more at Fast
+// (~30-49 ppm instead of ~9 ppm); the panel may blink if it dislikes the
+// faster steps, so Fast is off by default.
+inline constexpr Setting<int> clock_lock_fast_settle{"clock_lock_fast_settle", 0};
 // VSync (atomic commits) or not; no display at all (benchmarks).
 inline constexpr Setting<bool> vsync{"vsync", false};
 inline constexpr Setting<bool> no_display{"no_display", false};

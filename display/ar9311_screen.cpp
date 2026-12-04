@@ -430,6 +430,10 @@ class Ar9311Screen final : public PlaneScreen {
     }
     std::vector<uint64_t> ready_us_;  // under mutex_
     display::ClockLock clock_lock_;
+    // Fast Settle (HUD: DISPLAY > ADVANCED > Fast Settle): the preset the
+    // running lock has. Atomic: set_fast_settle (menu thread) writes it,
+    // clock_lock_start (screen thread) re-applies it to a fresh lock.
+    std::atomic<bool> fast_settle_{false};
     std::atomic<bool> clock_lock_on_{false};
     double refresh_us_ = 0;
     uint64_t lock_next_us_ = 0, lock_log_us_ = 0, lock_saved_us_ = 0, prev_vblank_us_ = 0;
@@ -497,6 +501,9 @@ class Ar9311Screen final : public PlaneScreen {
         const bool racing = clock_lock_.beam_race();
         clock_lock_ = display::ClockLock(ppm);
         clock_lock_.set_beam_race(racing);
+        // Likewise the Fast Settle preset: a fresh lock reverts to the
+        // Standard gain/slew, so re-apply the remembered one.
+        clock_lock_.set_fast_settle(fast_settle_.load());
         // Likewise the HUD slack target: a fresh lock reverts to the 7 ms
         // default, so re-apply the remembered one (whole-picture only --
         // while racing the lock runs at beam_slack_us).
@@ -1225,6 +1232,16 @@ class Ar9311Screen final : public PlaneScreen {
         slack_target_us_.store(us);
         if (!beam_race_) clock_lock_.set_target_us(us);
         printf("display: slack target %.0f us\n", us);
+    }
+    // Fast Settle: the running lock picks the new preset up at its next
+    // one-second update (ClockLock::set_fast_settle writes atomics); the
+    // preset is remembered so a fresh lock (clock_lock_start, link-up)
+    // keeps it. No restart, no link-up.
+    void set_fast_settle(bool on) override {
+        if (on == fast_settle_.exchange(on)) return;
+        clock_lock_.set_fast_settle(on);
+        printf("display: fast settle %s (clock lock gain %.2f/s, slew %.0f/%.0f ppm/s, drift cap %.0f ppm)\n",
+               on ? "on" : "off", on ? 0.06 : 0.02, on ? 20.0 : 4.0, on ? 2.0 : 1.0, on ? 500.0 : 200.0);
     }
     void set_genlock(bool on) override {
         if (on == genlock_) return;

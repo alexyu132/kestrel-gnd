@@ -38,6 +38,10 @@ class PlaneScreen : public hal::FrameSink {
     // Slack target (Ar9311Screen only): how long before the commit deadline
     // a picture waits, us. Other screens ignore it.
     virtual void set_slack_target_us(double) {}
+    // Fast Settle (Ar9311Screen only): the clock lock's trim-step retune
+    // (display/clock_lock.hpp) - Standard or the faster gain/slew preset.
+    // Applies live; other screens ignore it.
+    virtual void set_fast_settle(bool) {}
     // Genlock (Ar9311Screen only): the air unit's camera phase chases this
     // panel's vblank. Other screens ignore it. The sender carries the phase
     // error (us, + = the camera's frame starts late) to the air unit; the
