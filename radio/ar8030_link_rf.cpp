@@ -166,33 +166,33 @@ void Ar8030Link::send_prj_rf_config() {
 //
 // Auto goes first. The other order lets the adaptation loop move off the level
 // we just asked for before it has even been read back.
+//
+// SET 9 is the air unit's: its AUTO window (on Open8030, the window our radio
+// asks its power in). SET 8 is our radio's own, the uplink: the level, by its
+// board (gnd::uplink_dbm), held armed or not, as stock holds it. (The native
+// receivers used to hold 14 dBm whatever the level, and sent the air unit no
+// AUTO window.)
 void Ar8030Link::apply_tx_power(int mw) {
     bb_dev_handle_t *dev = (bb_dev_handle_t *)bb_dev;
     if (!dev) return;
     // The level chosen: what the air unit is asked (cmd 0x22) and runs.
     const ar_pwr_level &want = kArPwrLevels[ar_pwr_index(mw)];
-    // This radio's own uplink runs it too, by the VRX Pro's table - but not on
-    // the native Ascent profile, whose board has no table of its own: its uplink
-    // stays at a fixed 14 dBm (25 mW), its own adaptation off, whatever level
-    // the air unit is given. (It used to give the air unit 25 mW as well,
-    // whatever the menu said.)
-    const ar_pwr_level lv = native_sdio_ ? ar_pwr_level{25, 14, false, "25mW"} : want;
 
     // 3 bytes, not 1. Our bb_get_pwr_auto_out_t is a single uint8_t, but the
     // v2 table (extracted from stock) says SET 9 takes 3, so bb_ioctl copied
     // two bytes of stack past the struct. Stock's own payloads read as
     // {enable, max_dBm, min_dBm} - 00 1B 18 = off/27/24, 01 1B 0E = on/27/14 -
     // which matches its "en power auto [%d %d]" log.
-    uint8_t pa[3] = { (uint8_t)(lv.automode ? 1 : 0),
-                      (uint8_t)lv.dbm,
-                      (uint8_t)(lv.automode ? kArPwrLevels[0].dbm : lv.dbm) };
+    uint8_t pa[3] = { (uint8_t)(want.automode ? 1 : 0),
+                      (uint8_t)want.dbm,
+                      (uint8_t)(want.automode ? kArPwrLevels[0].dbm : want.dbm) };
     // An Open8030 radio's mode 1 is the window it asks the AIR unit's power
     // in (it leaves its own alone): in the air unit's levels for the label,
     // as kestrel-air sets them (stock's table) - 500 mW is 26, 316 mW 24, 100 mW 19 -
     // and never above. The air radio also holds every request inside its
     // own range.
-    if (lv.automode && radio_fw == 1) {
-        const int top = ar_air_dbm_from_mw(lv.mw - 1);   // AUTO is the level + 1
+    if (want.automode && radio_fw == 1) {
+        const int top = ar_air_dbm_from_mw(want.mw - 1);   // AUTO is the level + 1
         pa[1] = (uint8_t)top;
         pa[2] = 13;                                   // the air unit's 25 mW
     }
@@ -201,12 +201,12 @@ void Ar8030Link::apply_tx_power(int mw) {
     bb_set_pwr_in_t p;
     memset(&p, 0, sizeof(p));
     p.usr = 0;
-    p.pwr = (uint8_t)lv.dbm;
+    p.pwr = (uint8_t)gnd::uplink_dbm(uplink_, want.mw);
     int rc_pwr = ar_ioctl(dev, BB_SET_POWER, &p, NULL);
 
     printf("ar8030: TX power %s (uplink %d dBm, auto=%d) -> auto:%d set:%d\n",
-           want.label, lv.dbm, lv.automode ? 1 : 0, rc_auto, rc_pwr);
-    tx_power_dbm  = lv.dbm;
+           want.label, p.pwr, want.automode ? 1 : 0, rc_auto, rc_pwr);
+    tx_power_dbm  = p.pwr;
     tx_power_mw   = want.mw;          // the air unit's level (LinkStats::air_pwr_mw)
     tx_power_auto = want.automode;
     if (rc_pwr == 0) rf_caps |= gnd::RF_CAP_POWER;

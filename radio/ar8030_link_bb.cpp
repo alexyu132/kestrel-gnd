@@ -602,8 +602,10 @@ bool Ar8030Link::connect_bb() {
     if (*should_stop) return false;
     if (native_sdio_) {
         // Set the paired AP before START. A zero AP keeps a new receiver
-        // unpaired, with its menu and binding controls available.
-        const uint8_t power_auto[3] = {0, 14, 14}, power[2] = {0, 14};
+        // unpaired, with its menu and binding controls available. Our power
+        // before it: the level's (gnd::uplink_dbm).
+        const uint8_t up = (uint8_t)gnd::uplink_dbm(uplink_, tx_power_mw);
+        const uint8_t power_auto[3] = {0, up, up}, power[2] = {0, up};
         if (bb_ioctl_ex(hdev, BB_SET_POWER_AUTO, power_auto, nullptr, kBringupReqTimeoutMs) != 0 ||
             bb_ioctl_ex(hdev, BB_SET_POWER, power, nullptr, kBringupReqTimeoutMs) != 0) return false;
         bb_set_ap_mac_t ap{};

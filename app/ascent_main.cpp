@@ -118,13 +118,15 @@ struct Options {
 };
 Options options(int argc, char **argv) {
     Options o;
+    // Our radio's own power for each level: the board's list (gnd::uplink_load).
+    o.link.uplink = gnd::uplink_load();
     o.link.native_sdio = true;
     o.link.pairing_file = "/var/lib/kestrel/peer";
     o.link.radio_fw = 1;
     o.link.decode_enabled = true;
     o.link.stream_decode = false;
     o.link.replay_stock_rf = 0;
-    o.link.tx_power_dbm = 14;
+    o.link.tx_power_dbm = gnd::uplink_dbm(o.link.uplink, 25);
     o.link.tx_power_mw = o.link.tx_power_want_mw = 25;
     o.link.mode_w = 1920;
     o.link.mode_h = 1080;

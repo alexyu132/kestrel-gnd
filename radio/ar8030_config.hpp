@@ -10,6 +10,7 @@
 #include <string>
 
 #include "system/air/power.hpp"
+#include "system/gnd/uplink_power.hpp"
 
 struct Ar8030Config {
     // Native SDIO has no vendor daemon or factory pairing store.
@@ -39,6 +40,9 @@ struct Ar8030Config {
     int tx_power_dbm = kArPwrLevels[ar_pwr_index(kArPwrDefaultMw)].dbm;
     int tx_power_mw = kArPwrDefaultMw;
     int tx_power_want_mw = kArPwrDefaultMw;
+    // Our radio's own power by the level: its board's (gnd::uplink_dbm),
+    // loaded by the launcher from the board's list (gnd::uplink_load).
+    gnd::UplinkLevels uplink = gnd::uplink_builtin();
 
     // The fastest a picture's first slice gets from its capture stamp to our
     // read: the one calibration the air delay needs, since our clock and the

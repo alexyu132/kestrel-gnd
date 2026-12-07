@@ -218,6 +218,8 @@ class Ar8030Link : public radio::Link, private radio::VideoOut::Source {
         int air_floor_us;       // fastest capture -> first slice (air_floor_ms), see air_delay_for
         std::atomic<bool> tx_power_auto{false};   // the radio thread's, read by the stats thread
         void apply_tx_power(int mw); // PA output; stock uses 24
+        // Our radio's own power by the level: its board's (gnd::uplink_dbm).
+        const gnd::UplinkLevels uplink_;
         bool skip_handshake;
         // Air-unit standby / low RF power: -1 leaves it alone, 0/1 is pushed
         // once after every handshake. Re-sending matters because our

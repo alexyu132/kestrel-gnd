@@ -258,7 +258,9 @@ int read_start_options(int argc, char** argv, Settings& settings, StartOptions& 
 		g_frame_mode = (fm >= 0 && fm < kFrameModeCount) ? fm : kFrameWhole;
 		printf("frame mode: %s\n", frame_mode_label(g_frame_mode.load()));
 	}
-	ar_cfg.tx_power_dbm = kArPwrLevels[ar_pwr_index(ar_cfg.tx_power_mw)].dbm;
+	// Our radio's own power for each level: the board's list (gnd::uplink_load).
+	ar_cfg.uplink = gnd::uplink_load();
+	ar_cfg.tx_power_dbm = gnd::uplink_dbm(ar_cfg.uplink, ar_cfg.tx_power_mw);
 	// The fastest capture -> arrival the air delay is pinned to (see
 	// air_delay_for). Measure it for a setup with both clocks synced.
 	ar_cfg.air_floor_us =
