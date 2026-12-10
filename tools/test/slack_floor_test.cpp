@@ -252,6 +252,33 @@ int main() {
         CHECK(sf.level_us() == 4000, "suspended floor raise did not lift (%.0f)", sf.level_us());
     }
 
+    // Raise-then-lower inside one tick interval: the menu thread
+    // raised the live target and remembers it (raise_to at the next
+    // tick); the level must move to the raised target even though
+    // the floor is back down, or the walk - already at its floor -
+    // would never re-descend. Same for a genlock on/off toggle.
+    {
+        SlackFloor sf;
+        feed_clean(sf, 20 + 15 + 15, 2000);
+        CHECK(sf.level_us() == 2000, "setup: not at 2.0");
+        sf.raise_to(4000);  // floor raised to 4.0, then lowered again
+        sf.tick(clean_tick(2000, 4000, 3200));
+        CHECK(sf.level_us() == 4000 && sf.clean_s() == 1,
+              "raise-then-lower lost the raised level (%.0f, clean %d)",
+              sf.level_us(), sf.clean_s());
+        feed_clean(sf, 19, 2000);
+        CHECK(sf.level_us() == 3000, "walk did not re-descend after raise-then-lower");
+        // raise_to never lowers: a late flip may have loosened past it.
+        SlackFloor::Tick t = clean_tick(2000, 3000, 2200);
+        t.late_flips = 1;
+        sf.tick(t);
+        CHECK(sf.level_us() == 6000, "setup: not loosened");
+        sf.raise_to(4000);
+        CHECK(sf.level_us() == 6000, "stale raise lowered the loosened level");
+        sf.raise_to(3500);  // not a level: ignored
+        CHECK(sf.level_us() == 6000, "unadvertised raise moved the level");
+    }
+
     // Degraded: the level survives, the clean count restarts, and
     // re-earning takes the full count again.
     {

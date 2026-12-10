@@ -364,6 +364,19 @@ class Ar9311Screen final : public PlaneScreen {
     // the walk and syncs the level. Lowering it drops nothing - it
     // only permits future step-downs.
     std::atomic<double> slack_floor_us_{display::kSlackFloorDefaultUs};
+    // A live-target raise the menu thread already applied (floor raise
+    // or genlock on), for the walk's level to sync to at its next
+    // tick (display/slack_floor.hpp raise_to). Remembered, not
+    // re-derived from the current setting: raise-then-lower inside
+    // one tick interval must still move the level, or the raised
+    // target would never re-descend. 0: none pending.
+    std::atomic<double> slack_raise_pending_us_{0};
+    void note_slack_raise(double us) {
+        double cur = slack_raise_pending_us_.load();
+        while (cur < us &&
+               !slack_raise_pending_us_.compare_exchange_weak(cur, us)) {
+        }
+    }
     // Recent racing slack samples for the walk's p01 gate (run thread
     // only): the last ~10 s, kept apart from lock_slacks_ so the 5 s
     // log line's stats are undistorted and the gate always judges a
@@ -665,6 +678,8 @@ class Ar9311Screen final : public PlaneScreen {
                       std::vector<double>(slack_p01_samples_.begin(), slack_p01_samples_.end()),
                       0.01)
                 : -1;
+            if (const double pending = slack_raise_pending_us_.exchange(0))
+                slack_floor_.raise_to(pending);
             display::SlackFloor::Tick tick;
             tick.late_flips = beam_slack_late_;
             tick.torn = degrade_torn_;
@@ -720,6 +735,8 @@ class Ar9311Screen final : public PlaneScreen {
             // floor or genlock still lifts the level, so what resumes
             // is never below either. The p01 window clears: whole-
             // picture ready times are a different distribution.
+            if (const double pending = slack_raise_pending_us_.exchange(0))
+                slack_floor_.raise_to(pending);
             slack_floor_.suspended(slack_floor_us_.load(), genlock_.load());
             slack_p01_samples_.clear();
             const double min_level = display::SlackFloor::min_level_us(
@@ -1356,6 +1373,7 @@ class Ar9311Screen final : public PlaneScreen {
         const double beam = clock_lock_.beam_target_us();
         if (beam < double(us)) {
             clock_lock_.set_beam_target_us(double(us));
+            note_slack_raise(double(us));
             printf("display: slack floor %.1f ms - beam slack raised to %.1f ms at once (was %.1f ms)\n",
                    us / 1000.0, us / 1000.0, beam / 1000.0);
         } else {
@@ -1378,6 +1396,7 @@ class Ar9311Screen final : public PlaneScreen {
             printf("display: beam slack raised to 4.0 ms for genlock (was %.1f ms; Slack Floor steps below 4 ms pause while genlock is on)\n",
                    clock_lock_.beam_target_us() / 1000.0);
             clock_lock_.set_beam_target_us(display::kBeamSlackBaseUs);
+            note_slack_raise(display::kBeamSlackBaseUs);
         }
     }
     void set_genlock_sender(std::function<void(int32_t)> send) override {

@@ -230,6 +230,23 @@ class SlackFloor {
         return e;
     }
 
+    // The menu thread already raised the LIVE target to us (a floor
+    // raise, or genlock turning on); sync the level to it at the next
+    // tick. This must be remembered, not re-derived from the current
+    // floor/genlock state: raising then lowering the floor (or
+    // toggling genlock) inside one tick interval would otherwise
+    // leave the live target raised while the level stayed low, and
+    // the walk - already at its floor - would never re-descend.
+    // Only ever raises: a late flip may have loosened past us since.
+    void raise_to(double us) {
+        if (us <= level_us_) return;
+        if (us != 2500 && us != 3000 && us != kBeamSlackBaseUs && us != kBeamSlackLooseUs)
+            return;
+        level_us_ = us;
+        clean_s_ = 0;
+        block_ = Block::None;
+    }
+
     // A degraded or racing-off second: the level and floor survive,
     // the clean count restarts (it must be clean racing seconds), and
     // a raised floor or genlock still lifts the level so the target
