@@ -281,6 +281,11 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
         // one-second update - and a fresh lock keeps it (the screen
         // re-applies it in clock_lock_start).
         receiver.screen->set_fast_settle(settings.get(display::setting::clock_lock_fast_settle) != 0);
+        // Commit Lead (saved setting): how long before the vblank the
+        // screen commits. Applies live - the next commit deadline and
+        // the lock's slack samples use it, and the lock re-centres the
+        // phase on the new deadline.
+        receiver.screen->set_commit_lead_us(settings.get(display::setting::commit_lead_us));
         auto preview_sink=std::make_shared<PreviewSink>(thumbnails,receiver.screen);
         auto source_decoder=std::make_shared<hal::SourceDecoder>([&] {
             return platform::make_software_decoder(o.platform,codec,preview_sink,&stop);
@@ -534,6 +539,15 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
                 receiver.screen->set_fast_settle(on);
                 return std::string(on ? "Fast settle on - live: the lock retunes at its next 1 s update, settling in ~35-47 s; watch the first minute for black flashes"
                                       : "Fast settle off - live: the lock is back to today's gain and slew at its next 1 s update");
+            }
+            if(id=="commit_lead") {
+                const int us = value;
+                if(us != 2000 && us != 1200) throw std::runtime_error("Commit lead is 2000 or 1200 us");
+                settings.set(display::setting::commit_lead_us, us);
+                settings.flush();
+                receiver.screen->set_commit_lead_us(us);
+                return std::string(us == 1200 ? "Commit lead 1.2 ms - live: commits 0.8 ms later, the lock re-centres over the next seconds; margin above the cliff is 0.4 ms, watch for repeats"
+                                              : "Commit lead 2.0 ms - live: today's lead, the lock re-centres over the next seconds");
             }
             if(id=="dvr_mode") {
                 const bool on = value != 0;
@@ -836,6 +850,11 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
             fast_settle_control.value=settings.get(display::setting::clock_lock_fast_settle);
             fast_settle_control.text=fast_settle_control.value ? "FAST" : "STANDARD";
             fast_settle_control.choices={{0,"STANDARD"},{1,"FAST"}};
+            auto& commit_lead_control=model.backend.controls["commit_lead"];
+            commit_lead_control={}; commit_lead_control.known=true; commit_lead_control.enabled=true;
+            commit_lead_control.value=settings.get(display::setting::commit_lead_us);
+            commit_lead_control.text=commit_lead_control.value == 1200 ? "1.2 ms" : "2.0 ms";
+            commit_lead_control.choices={{2000,"2.0 ms"},{1200,"1.2 ms"}};
             auto& dvr_mode_control=model.backend.controls["dvr_mode"];
             dvr_mode_control={}; dvr_mode_control.known=true; dvr_mode_control.enabled=true;
             dvr_mode_control.value=settings.get(dvr::setting::dvr_strip_tracks) ? 1 : 0;

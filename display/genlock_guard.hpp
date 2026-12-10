@@ -17,9 +17,11 @@
 //
 // Thresholds are the screen's own numbers (display/ar9311_screen.cpp):
 //   - kNearUs 2500 us: the in-order near window, the code's definition
-//     of "near the deadline". The commit lead kLeadUs (2000 us) sits
-//     inside it. A median slack inside that window, either side of the
-//     wrap (median < 2500 or > refresh - 2500), means half the pictures
+//     of "near the deadline". The commit lead (2000 us, or 1200 at the
+//     Commit Lead setting's short value) sits inside it either way, and
+//     slack is measured to the deadline, so the window does not move
+//     with the lead. A median slack inside that window, either side
+//     of the wrap (median < 2500 or > refresh - 2500), means half the pictures
 //     are within 2.5 ms of missing their vblank.
 //   - 3 consecutive seconds: one bad second can be a transient (storm
 //     onset, link re-form); three means the phase is stuck bad. Fast

@@ -4,6 +4,7 @@
 #include "display/ar9311_screen.hpp"
 #include "display/ascent_kms_mode.hpp"
 #include "display/clock_lock.hpp"
+#include "display/commit_lead.hpp"
 #include "display/genlock_guard.hpp"
 #include "base/ltrace.hpp"
 #include "base/scheduling_helper.hpp"
@@ -434,6 +435,15 @@ class Ar9311Screen final : public PlaneScreen {
     // running lock has. Atomic: set_fast_settle (menu thread) writes it,
     // clock_lock_start (screen thread) re-applies it to a fresh lock.
     std::atomic<bool> fast_settle_{false};
+    // Commit Lead (HUD: DISPLAY > ADVANCED > Commit Lead): how long
+    // before the vblank the commit goes, us (display/commit_lead.hpp) -
+    // 2000 (today's lead, the default) or 1200. Atomic: set_commit_lead_us
+    // (menu thread) writes it, the commit loop's deadline and the lock's
+    // slack samples (screen thread) read it, so a toggle applies live:
+    // the next deadline and the next slack second use the new lead, and
+    // the lock re-centres the phase on it. No fresh-lock re-apply is
+    // needed (unlike Fast Settle): the lead lives here, not in the lock.
+    std::atomic<uint64_t> commit_lead_us_{display::kCommitLeadDefaultUs};
     std::atomic<bool> clock_lock_on_{false};
     double refresh_us_ = 0;
     uint64_t lock_next_us_ = 0, lock_log_us_ = 0, lock_saved_us_ = 0, prev_vblank_us_ = 0;
@@ -579,11 +589,13 @@ class Ar9311Screen final : public PlaneScreen {
         const double P = refresh_us_, V = double(vblank_us);
         std::vector<double> slacks;
         slacks.reserve(ready.size());
+        // The lead the commit deadline uses, read once for the whole
+        // second: a toggle mid-second must not split the samples (and
+        // their median) across two deadlines.
+        const uint64_t lead_us = commit_lead_us_.load();
         for (const uint64_t r : ready) {
             // The first deadline (a vblank less the lead) not before r.
-            const double t = double(r) + double(kLeadUs);
-            const double n = V + std::ceil((t - V) / P) * P;
-            const double slack = n - t;
+            const double slack = display::commit_slack_us(r, V, P, lead_us);
             slacks.push_back(slack);
             lock_slacks_.push_back(slack);
         }
@@ -906,23 +918,16 @@ class Ar9311Screen final : public PlaneScreen {
     uint64_t last_vblank_us_ = 0, frame_us_ = 16667;
     // How long a start waits for the HDMI bridge to report the screen.
     static constexpr int kConnectWaitMs = 3000, kConnectPollMs = 50;
-    // One commit a frame, this long before the vblank, with the newest
-    // picture and UI: a commit is applied at the next vblank (one made 0.8 ms
-    // before it still was), and only one can be pending. Committed as soon
-    // as a picture came, it was pending all frame - right after a vblank, the
-    // loop being free only then - and every picture decoded mid-frame waited
-    // for the vblank after next: a whole frame more (measured 15.6-16.6 ms
-    // from the commit to the screen, every picture).
-    static constexpr uint64_t kLeadUs = 2000;
-    // Beam racing: the vblank a commit made now would land on. A commit
-    // made less than ~0.8 ms before the vblank still lands on it (see
-    // kLeadUs); inside that window it lands on the one after. 0 without
-    // a vblank to go by.
+    // One commit a frame, commit_lead_us_ before the vblank, with the
+    // newest picture and UI (display/commit_lead.hpp, where the lead's
+    // values and the 0.8 ms cliff are defined).
+    // Beam racing: the vblank a commit made now would land on, by the
+    // cliff, not the lead: a commit that wakes late and goes out between
+    // the cliff and the lead still lands on the coming vblank, at either
+    // lead, and early_safe's boundary and the torn count judge it by
+    // that vblank. Only the deadline below moves with the setting.
     uint64_t vblank_for(uint64_t now) const {
-        if (!last_vblank_us_ || now < last_vblank_us_ || now - last_vblank_us_ > 1000000) return 0;
-        uint64_t next = last_vblank_us_ + ((now - last_vblank_us_) / frame_us_ + 1) * frame_us_;
-        if (next - now < 800) next += frame_us_;
-        return next;
+        return display::commit_vblank_for_us(last_vblank_us_, frame_us_, now);
     }
     // Beam racing: may this early picture go up at the vblank the commit
     // would land on? Only if its missing part is decoded before the
@@ -951,11 +956,11 @@ class Ar9311Screen final : public PlaneScreen {
         }
         return false;
     }
-    // When the next commit goes: 0 (now) without a vblank to go by.
+    // When the next commit goes: the coming vblank less the commit lead.
+    // 0 (now) without a vblank to go by.
     uint64_t ui_deadline(uint64_t now) const {
-        if (!last_vblank_us_ || now < last_vblank_us_ || now - last_vblank_us_ > 1000000) return 0;
-        const uint64_t next = last_vblank_us_ + ((now - last_vblank_us_) / frame_us_ + 1) * frame_us_;
-        return next > kLeadUs ? next - kLeadUs : 0;
+        return display::commit_deadline_us(last_vblank_us_, frame_us_, now,
+                                           commit_lead_us_.load());
     }
     void wait_flip(uint64_t cookie, uint32_t fb) {
         // One 3 s budget for the whole wait, however it is spent: a poll
@@ -1243,6 +1248,24 @@ class Ar9311Screen final : public PlaneScreen {
         printf("display: fast settle %s (clock lock gain %.2f/s, slew %.0f/%.0f ppm/s, drift cap %.0f ppm)\n",
                on ? "on" : "off", on ? 0.06 : 0.02, on ? 20.0 : 4.0, on ? 2.0 : 1.0, on ? 500.0 : 200.0);
     }
+    // Commit Lead: the next commit deadline and the next slack second
+    // read the new lead from the atomic; waking the commit loop makes
+    // even a wait already in progress re-aim at the new deadline (at
+    // the short lead it waits the extra 0.8 ms and picks up whatever
+    // came meanwhile; back at 2.0 ms it commits at once if the new
+    // deadline has passed, still clear of the 0.8 ms cliff). The lock
+    // then re-centres the phase over the following seconds - that
+    // re-centring, not the commit itself, is the 0.8 ms.
+    void set_commit_lead_us(int us) override {
+        // Only 2000/1200 are valid (the change handler enforces it);
+        // ignore anything else, so a hand-edited settings value cannot
+        // run the commit at an unadvertised lead.
+        if (!display::valid_commit_lead_us(uint64_t(us))) return;
+        if (uint64_t(us) == commit_lead_us_.exchange(uint64_t(us))) return;
+        wake_.notify_all();
+        printf("display: commit lead %.1f ms (margin above the 0.8 ms cliff %.1f ms)\n",
+               us / 1000.0, (us - int(display::kCommitCliffUs)) / 1000.0);
+    }
     void set_genlock(bool on) override {
         if (on == genlock_) return;
         genlock_ = on;
@@ -1371,7 +1394,8 @@ class Ar9311Screen final : public PlaneScreen {
         int active_ui = 0, next_ui = -1;
         int source_width = width_, source_height = height_;
         uint64_t cookie = 0;
-        // Commits go 2 ms before the vblank; on two cores shared with the
+        // Commits go the commit lead (2 ms, or 1.2 at the short setting)
+        // before the vblank; on two cores shared with the
         // decoder and the HUD's software rendering a normal thread woke past
         // that now and then (a picture a refresh late, the next replacing it).
         // Below the radio's receive thread (40).
@@ -1408,7 +1432,8 @@ class Ar9311Screen final : public PlaneScreen {
                         frame.reset();
                     next_ui = active_ui;
                     // Anything new goes up just before the vblank, with
-                    // whatever else came meanwhile (see kLeadUs).
+                    // whatever else came meanwhile (the commit lead,
+                    // display/commit_lead.hpp).
                     if (frame != showing.frame ||
                         std::find(slots_.begin(), slots_.end(), Slot::Ready) != slots_.end()) {
                         const uint64_t now = clock_us(), deadline = ui_deadline(now);

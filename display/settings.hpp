@@ -82,6 +82,16 @@ inline constexpr Setting<int> tdd_phase{"tdd_phase", 0};
 // (~30-49 ppm instead of ~9 ppm); the panel may blink if it dislikes the
 // faster steps, so Fast is off by default.
 inline constexpr Setting<int> clock_lock_fast_settle{"clock_lock_fast_settle", 0};
+// Commit Lead (DISPLAY > ADVANCED): how long before the vblank the
+// AR9311 screen commits the newest picture, us (display/commit_lead.hpp).
+// 2000 is today's lead and the default; 1200 commits 0.8 ms later, and
+// the clock lock - which measures slack to the deadline, vblank less
+// lead - re-centres the phase 0.8 ms later, so pictures wait 0.8 ms
+// less once it has. The margin above the ~0.8 ms cliff (a commit inside
+// it lands on the next vblank) drops from 1.2 ms to 0.4 ms, so a late
+// wake can miss the vblank and repeat a refresh. Applies live: the next
+// commit deadline and the next slack sample use the new lead.
+inline constexpr Setting<int> commit_lead_us{"commit_lead_us", 2000};
 // VSync (atomic commits) or not; no display at all (benchmarks).
 inline constexpr Setting<bool> vsync{"vsync", false};
 inline constexpr Setting<bool> no_display{"no_display", false};

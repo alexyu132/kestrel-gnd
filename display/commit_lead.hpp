@@ -1,0 +1,87 @@
+#pragma once
+// The AR9311 screen's commit timing (display/ar9311_screen.cpp), as pure
+// functions so the deadline/slack arithmetic is tested without a display
+// (tools/test/commit_lead_test.cpp), like display/genlock_guard.hpp.
+//
+// One commit a frame, commit_lead_us before the vblank it is for, with
+// the newest picture and UI: a commit is applied at the next vblank (one
+// made 0.8 ms before it still was), and only one can be pending.
+// Committed as soon as a picture came, it was pending all frame - right
+// after a vblank, the loop being free only then - and every picture
+// decoded mid-frame waited for the vblank after next: a whole frame
+// more (measured 15.6-16.6 ms from the commit to the screen, every
+// picture).
+//
+// The lead is a HUD setting (DISPLAY > ADVANCED > Commit Lead):
+// 2000 us is today's behaviour and the default; 1200 us commits 0.8 ms
+// later. The gain is not the commit itself - the picture still lands on
+// the same vblank - it is that the clock lock measures slack to the
+// deadline (vblank less lead), so at the shorter lead it re-centres the
+// phase 0.8 ms later and pictures wait 0.8 ms less before their vblank.
+// The cost is margin: a commit made less than ~0.8 ms before the vblank
+// lands on the one after (the cliff below), so the lead's margin above
+// the cliff drops from 1.2 ms to 0.4 ms, and a late wake of the commit
+// thread can miss the vblank and repeat a refresh.
+//
+// The cliff is NOT the lead: commit_vblank_for_us predicts which vblank
+// a commit made now lands on, which is a property of the hardware
+// (0.8 ms), not of the setting. A commit that wakes late and goes out
+// between the cliff and the lead still lands on the coming vblank, at
+// either lead; predicting with the lead would call it a frame late and
+// miscount beam racing's torn pictures. Only the deadline moves.
+#include <cmath>
+#include <cstdint>
+
+namespace display {
+
+// The two Commit Lead values, us. 2000 is the default (today's lead);
+// 1200 is the short one. Nothing else is valid: a hand-edited settings
+// value must not run the commit at an unadvertised lead, least of all
+// one at or under the cliff.
+inline constexpr uint64_t kCommitLeadDefaultUs = 2000;
+inline constexpr uint64_t kCommitLeadShortUs = 1200;
+// A commit made less than this long before the vblank lands on the one
+// after (measured on this screen: 0.8 ms before still landed on it).
+inline constexpr uint64_t kCommitCliffUs = 800;
+
+inline bool valid_commit_lead_us(uint64_t lead_us) {
+    return lead_us == kCommitLeadDefaultUs || lead_us == kCommitLeadShortUs;
+}
+
+// When the next commit goes: the coming vblank less the lead. 0 (now)
+// without a vblank to go by.
+inline uint64_t commit_deadline_us(uint64_t last_vblank_us, uint64_t frame_us,
+                                   uint64_t now_us, uint64_t lead_us) {
+    if (!last_vblank_us || now_us < last_vblank_us || now_us - last_vblank_us > 1000000)
+        return 0;
+    const uint64_t next =
+        last_vblank_us + ((now_us - last_vblank_us) / frame_us + 1) * frame_us;
+    return next > lead_us ? next - lead_us : 0;
+}
+
+// Beam racing: the vblank a commit made now would land on, by the cliff
+// (above), not the lead. 0 without a vblank to go by.
+inline uint64_t commit_vblank_for_us(uint64_t last_vblank_us, uint64_t frame_us,
+                                     uint64_t now_us) {
+    if (!last_vblank_us || now_us < last_vblank_us || now_us - last_vblank_us > 1000000)
+        return 0;
+    uint64_t next =
+        last_vblank_us + ((now_us - last_vblank_us) / frame_us + 1) * frame_us;
+    if (next - now_us < kCommitCliffUs) next += frame_us;
+    return next;
+}
+
+// Slack: how long before the commit deadline (a vblank less the lead) a
+// picture ready at ready_us is ready - the first deadline not before
+// it, less ready_us. The lock holds this at its target, so the deadline
+// here must be the same one commit_deadline_us commits at, lead
+// included, or the lock centres the phase on a deadline the commit does
+// not use.
+inline double commit_slack_us(uint64_t ready_us, double vblank_us, double refresh_us,
+                              uint64_t lead_us) {
+    const double t = double(ready_us) + double(lead_us);
+    const double n = vblank_us + std::ceil((t - vblank_us) / refresh_us) * refresh_us;
+    return n - t;
+}
+
+}  // namespace display

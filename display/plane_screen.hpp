@@ -42,6 +42,10 @@ class PlaneScreen : public hal::FrameSink {
     // (display/clock_lock.hpp) - Standard or the faster gain/slew preset.
     // Applies live; other screens ignore it.
     virtual void set_fast_settle(bool) {}
+    // Commit Lead (Ar9311Screen only): how long before the vblank the
+    // screen commits, us - 2000 (the default) or 1200
+    // (display/commit_lead.hpp). Applies live; other screens ignore it.
+    virtual void set_commit_lead_us(int) {}
     // Genlock (Ar9311Screen only): the air unit's camera phase chases this
     // panel's vblank. Other screens ignore it. The sender carries the phase
     // error (us, + = the camera's frame starts late) to the air unit; the

@@ -1,0 +1,128 @@
+// Commit Lead (display/commit_lead.hpp): the deadline and the slack the
+// clock lock measures must move together when the lead changes, and the
+// vblank a commit lands on must not - that is the 0.8 ms cliff, not the
+// lead. No display needed.
+#include "display/commit_lead.hpp"
+
+#include <cmath>
+#include <cstdio>
+
+namespace {
+int failures = 0;
+#define CHECK(cond, ...) do { if (!(cond)) { ++failures; std::printf("FAIL %s:%d: ", __FILE__, __LINE__); std::printf(__VA_ARGS__); std::printf("\n"); } } while (0)
+
+using display::commit_deadline_us;
+using display::commit_slack_us;
+using display::commit_vblank_for_us;
+using display::kCommitCliffUs;
+using display::kCommitLeadDefaultUs;
+using display::kCommitLeadShortUs;
+using display::valid_commit_lead_us;
+
+const uint64_t kFrame = 16667;    // 60 Hz refresh, us
+const uint64_t kVblank = 1000000; // a vblank to go by
+const uint64_t kNext = kVblank + kFrame;
+}  // namespace
+
+int main() {
+    // The values themselves: 2.0 ms is the default (today's lead), 1.2 ms
+    // the short one, and both clear the cliff - the short one by 0.4 ms.
+    CHECK(kCommitLeadDefaultUs == 2000, "default lead is not 2000 us");
+    CHECK(kCommitLeadShortUs == 1200, "short lead is not 1200 us");
+    CHECK(kCommitLeadShortUs - kCommitCliffUs == 400,
+          "short lead's margin above the cliff is not 400 us");
+    CHECK(valid_commit_lead_us(2000) && valid_commit_lead_us(1200),
+          "an advertised lead is rejected");
+    CHECK(!valid_commit_lead_us(0) && !valid_commit_lead_us(800) &&
+              !valid_commit_lead_us(1600) && !valid_commit_lead_us(4000),
+          "an unadvertised lead is accepted");
+
+    // The deadline is the coming vblank less the lead, at both leads:
+    // the short lead's deadline is exactly 800 us later.
+    const uint64_t now = kVblank + 1000;
+    CHECK(commit_deadline_us(kVblank, kFrame, now, kCommitLeadDefaultUs) ==
+              kNext - 2000,
+          "2.0 ms deadline is not vblank - 2000");
+    CHECK(commit_deadline_us(kVblank, kFrame, now, kCommitLeadShortUs) ==
+              kNext - 1200,
+          "1.2 ms deadline is not vblank - 1200");
+    // Just after a deadline, the deadline stays in the past - the loop
+    // commits at once rather than waiting a refresh, and at 1.999 ms
+    // before the vblank that commit still lands on it (cliff below).
+    CHECK(commit_deadline_us(kVblank, kFrame, kNext - 1999, kCommitLeadDefaultUs) ==
+              kNext - 2000,
+          "past the 2.0 ms deadline the deadline is not the past one");
+    // No vblank to go by: commit now, at either lead.
+    CHECK(commit_deadline_us(0, kFrame, now, kCommitLeadDefaultUs) == 0,
+          "no vblank, 2.0 ms: deadline is not now");
+    CHECK(commit_deadline_us(0, kFrame, now, kCommitLeadShortUs) == 0,
+          "no vblank, 1.2 ms: deadline is not now");
+    CHECK(commit_deadline_us(kVblank, kFrame, kVblank - 1, kCommitLeadShortUs) == 0,
+          "now before the last vblank: deadline is not now");
+    CHECK(commit_deadline_us(kVblank, kFrame, kVblank + 1000001, kCommitLeadShortUs) == 0,
+          "stale vblank: deadline is not now");
+
+    // Slack is measured to the same deadline the commit uses. A picture
+    // ready 7 ms before the 2.0 ms deadline has 7 ms of slack there;
+    // against the 1.2 ms deadline (800 us later) the same picture has
+    // 7.8 ms - which is what makes the lock re-centre the phase 0.8 ms
+    // later instead of holding the old phase against a new deadline.
+    const uint64_t ready = kNext - 2000 - 7000;
+    CHECK(std::fabs(commit_slack_us(ready, kVblank, kFrame, kCommitLeadDefaultUs) -
+                    7000) < 1e-9,
+          "slack at 2.0 ms lead is not 7000 us");
+    CHECK(std::fabs(commit_slack_us(ready, kVblank, kFrame, kCommitLeadShortUs) -
+                    7800) < 1e-9,
+          "slack at 1.2 ms lead is not 7800 us");
+    // Ready exactly at the deadline: no slack, either lead.
+    CHECK(std::fabs(commit_slack_us(kNext - 2000, kVblank, kFrame,
+                                    kCommitLeadDefaultUs)) < 1e-9,
+          "ready at the 2.0 ms deadline has slack");
+    CHECK(std::fabs(commit_slack_us(kNext - 1200, kVblank, kFrame,
+                                    kCommitLeadShortUs)) < 1e-9,
+          "ready at the 1.2 ms deadline has slack");
+    // Ready just past the deadline: it waits for the next one, so the
+    // slack wraps to nearly a whole refresh, either lead.
+    CHECK(std::fabs(commit_slack_us(kNext - 1999, kVblank, kFrame,
+                                    kCommitLeadDefaultUs) -
+                    (kFrame - 1)) < 1e-9,
+          "ready past the 2.0 ms deadline does not wrap");
+    CHECK(std::fabs(commit_slack_us(kNext - 1199, kVblank, kFrame,
+                                    kCommitLeadShortUs) -
+                    (kFrame - 1)) < 1e-9,
+          "ready past the 1.2 ms deadline does not wrap");
+    // The band between the two deadlines is the whole point: ready
+    // 1.6 ms before the vblank misses the 2.0 ms deadline (slack wraps)
+    // but makes the 1.2 ms one with 400 us to spare.
+    CHECK(commit_slack_us(kNext - 1600, kVblank, kFrame, kCommitLeadDefaultUs) >
+              kFrame / 2,
+          "ready at vblank - 1600 makes the 2.0 ms deadline");
+    CHECK(std::fabs(commit_slack_us(kNext - 1600, kVblank, kFrame,
+                                    kCommitLeadShortUs) -
+                    400) < 1e-9,
+          "ready at vblank - 1600 does not make the 1.2 ms deadline by 400 us");
+
+    // Which vblank a commit lands on is the cliff's business, not the
+    // lead's: a commit at either lead's deadline lands on that vblank,
+    // and so does a late wake anywhere between the cliff and the lead.
+    CHECK(commit_vblank_for_us(kVblank, kFrame, kNext - 2000) == kNext,
+          "commit at the 2.0 ms deadline does not land on its vblank");
+    CHECK(commit_vblank_for_us(kVblank, kFrame, kNext - 1200) == kNext,
+          "commit at the 1.2 ms deadline does not land on its vblank");
+    CHECK(commit_vblank_for_us(kVblank, kFrame, kNext - 1000) == kNext,
+          "late wake at vblank - 1000 does not land on the coming vblank");
+    CHECK(commit_vblank_for_us(kVblank, kFrame, kNext - kCommitCliffUs) == kNext,
+          "commit exactly at the cliff does not land on the coming vblank");
+    CHECK(commit_vblank_for_us(kVblank, kFrame, kNext - kCommitCliffUs + 1) ==
+              kNext + kFrame,
+          "commit inside the cliff does not land on the next vblank");
+    CHECK(commit_vblank_for_us(0, kFrame, now) == 0,
+          "no vblank: landing vblank is not 0");
+
+    if (failures) {
+        std::printf("commit_lead_test: %d failure(s)\n", failures);
+        return 1;
+    }
+    std::printf("commit_lead_test: ok\n");
+    return 0;
+}
