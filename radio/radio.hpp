@@ -106,7 +106,16 @@ enum CamField { CAM_EV = 1, CAM_SAT, CAM_CONTRAST, CAM_SHARPNESS,
                 // says ringcap=1. Sent when asked (VIDEO > Ring Cap) and
                 // when its info first says it takes it; live on the air
                 // unit, no channel recreate.
-                CAM_RING_CAP };
+                CAM_RING_CAP,
+                // Ours: RADIO > Link Profile for the air unit's radio
+                // (0 low latency, 1 balanced, 2 quality), sky cmd 0x4a -
+                // a kestrel-air that says retxcap=1. Its radio's profiles
+                // differ only in the resend cap, so LOW LATENCY bounds
+                // the video downlink's stalls too, not just our uplink's.
+                // Sent when the menu changes it and when its info first
+                // says it takes it; BALANCED while our radio is stock
+                // (the profile is an Open8030 setting here).
+                CAM_LINK_PROFILE };
 
 // RF controls on our own radio: rf_control(field, value).
 enum RfField { RF_TX_POWER = 1, RF_MCS, RF_LNA, RF_BW, RF_CHAN, RF_HOP,

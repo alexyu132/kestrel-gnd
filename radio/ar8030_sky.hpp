@@ -107,6 +107,11 @@ enum Cmd : uint8_t {
                                   // else 8 or 4) - kestrel-air that says ringcap=1 in its info;
                                   // live, no channel recreate. 0x49 is the next free command
                                   // (0x40..0x48 are taken).
+    CMD_KA_LINK_PROFILE   = 0x4a,  // u8: RADIO > Link Profile (0 low latency, 1 balanced,
+                                  // 2 quality) for the air unit's radio, whose profiles
+                                  // differ only in the resend cap - kestrel-air that says
+                                  // retxcap=1 in its info. 0x4a is the next free command
+                                  // (0x40..0x49 are taken).
 };
 
 // The FPV-channel (ch0) video modes this camera accepts, taken from the mode

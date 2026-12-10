@@ -853,17 +853,58 @@ void Ar8030Link::poll_resends() {
     const double frame_us = si.frame_ticks * FE_TICK_US;
     const double t_latest = (double)(r0 + r1) / 2 - (double)si.since_us;
     if (resend_done_valid_ && (int32_t)(si.retry_frame - resend_done_frame_) < 0) resend_done_valid_ = false;   // started over
+    // Stall-length histogram for the Link Profile A/B, from the same map:
+    // runs of stalled frames (3: nothing confirmed) and of resend-affected
+    // frames (1..3), bucketed by run length in TDD frames, logged every
+    // 5 s with the profile in use. A run still open at the log line is
+    // counted when it closes; a gap in the map closes both runs. The
+    // given-up pictures this trades against are in the strips 5 s line,
+    // the watchdog's own trips in the air unit's log.
+    static unsigned run_stall = 0, run_resend = 0, hist_frames = 0;
+    static unsigned hist_stall[6] = {}, hist_resend[6] = {};
+    static uint32_t hist_prev = 0;
+    static bool hist_have = false;
+    static uint64_t hist_log_ms = 0;
+    auto hist_bucket = [](unsigned len) { return len <= 4 ? len - 1 : len <= 8 ? 4u : 5u; };
+    auto hist_close = [&]() {
+        if (run_stall) hist_stall[hist_bucket(run_stall)]++;
+        if (run_resend) hist_resend[hist_bucket(run_resend)]++;
+        run_stall = run_resend = 0;
+    };
     std::vector<air::Resend> add;
     for (int k = 63; si.retry_known_frames && k >= 0; k--) {   // oldest first
         const uint32_t n = si.retry_frame - (uint32_t)k;
         if (resend_done_valid_ && (int32_t)(n - resend_done_frame_) <= 0) continue;
-        if (!((si.retry_known[k / 32] >> (k % 32)) & 1)) continue;
+        if (!((si.retry_known[k / 32] >> (k % 32)) & 1)) { hist_close(); continue; }
         const unsigned v = (si.retry_map[k / 16] >> (2 * (k % 16))) & 3;
+        if (hist_have && n != hist_prev + 1) hist_close();
+        hist_prev = n;
+        hist_have = true;
+        hist_frames++;
+        if (v == 3) run_stall++;
+        else if (run_stall) { hist_stall[hist_bucket(run_stall)]++; run_stall = 0; }
+        if (v) run_resend++;
+        else if (run_resend) { hist_resend[hist_bucket(run_resend)]++; run_resend = 0; }
         if (!v) continue;
         const double tf = t_latest - (double)(int32_t)(si.frames - n) * frame_us;
         if (tf > 0) add.push_back({(uint64_t)tf, (uint8_t)v});
     }
     if (si.retry_known_frames) { resend_done_frame_ = si.retry_frame; resend_done_valid_ = true; }
+    if (!hist_log_ms) hist_log_ms = t;
+    if (t - hist_log_ms >= 5000) {
+        static const char *const kProfile[] = { "low latency", "balanced", "quality" };
+        if (hist_frames)
+            printf("ar8030: resend runs in %.1f s (link profile %s, %u frames): "
+                   "stall runs 1/2/3/4/5-8/9+ frames %u/%u/%u/%u/%u/%u, "
+                   "resend runs %u/%u/%u/%u/%u/%u\n",
+                   (t - hist_log_ms) / 1000.0, kProfile[link_profile.load() % 3], hist_frames,
+                   hist_stall[0], hist_stall[1], hist_stall[2], hist_stall[3], hist_stall[4], hist_stall[5],
+                   hist_resend[0], hist_resend[1], hist_resend[2], hist_resend[3], hist_resend[4], hist_resend[5]);
+        memset(hist_stall, 0, sizeof hist_stall);
+        memset(hist_resend, 0, sizeof hist_resend);
+        hist_frames = 0;
+        hist_log_ms = t;
+    }
     // The per-frame log (with the SD log, HUD > Debug Info): every frame both
     // the quality ring and the resend map know, once, oldest first. Calibrates
     // the link policy simulator (Open8030 tools/policy_sim).

@@ -256,6 +256,15 @@ class Ar8030Link : public radio::Link, private radio::VideoOut::Source {
         std::atomic<bool> air_takes_tdd_phase_{false};    // written by the info, read by apply()
         // Its info said ringcap=1: likewise a bool of its own.
         std::atomic<bool> air_takes_ring_cap_{false};     // written by the info, read by apply()
+        // Its info said retxcap=1: likewise a bool of its own. The Link
+        // Profile the air radio is asked for: the menu's while our radio
+        // is Open8030, BALANCED (uncapped, stock) while it is not - the
+        // profile row is an Open8030 setting here, and a cap left on the
+        // downlink alone would silently outlive it.
+        std::atomic<bool> air_takes_retx_cap_{false};     // written by the info, read by apply()
+        int air_link_profile() const {
+            return radio_fw.load() == 1 ? link_profile.load() : 1;
+        }
         uint64_t strips_asked_ms_ = 0;
         std::string air_run_;
         int strips_wanted() const {

@@ -134,8 +134,13 @@ void Ar8030Link::apply(const radio::Command& c) {
     } else if (const auto* a = std::get_if<cmd::LinkProfile>(&c)) {
         // Which of the Open8030 config's link profiles our radio uses: sent
         // live (request 0x0c5a0038, send_caps), at once and at every link-up.
+        // The air unit's radio too (sky cmd 0x4a, kept by the switch in
+        // ar8030_link_air.cpp until its info says retxcap=1): its profiles
+        // differ only in the resend cap, so LOW LATENCY bounds the video
+        // downlink's stalls as well as our uplink's.
         link_profile = a->profile;
         caps_now(true);
+        request_setting(CAM_LINK_PROFILE, air_link_profile());
     } else if (const auto* a = std::get_if<cmd::FrameMode>(&c)) {
         frame_mode = a->mode;
         frame_mode_changed.store(true);

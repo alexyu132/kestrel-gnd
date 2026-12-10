@@ -794,6 +794,7 @@ void Ar8030Link::apply_pending_settings() {
             case CAM_GENLOCK:   cmd = sky::CMD_KA_GENLOCK;     name = "genlock phase error us"; break;
             case CAM_TDD_PHASE: cmd = sky::CMD_KA_TDD_PHASE;  name = "tdd phase on/off"; break;
             case CAM_RING_CAP:  cmd = sky::CMD_KA_RING_CAP;   name = "ring cap ms"; break;
+            case CAM_LINK_PROFILE: cmd = sky::CMD_KA_LINK_PROFILE; name = "link profile (air radio)"; break;
             case CAM_WORK_LIST: cmd = sky::CMD_SET_WORK_CHAN_LIST; name = "work channels"; break;
             case CAM_HOP_ON:    cmd = sky::CMD_SET_BB_FREQ;    name = "own hopping on, from kHz"; break;
             case CAM_HOP_OFF:   cmd = sky::CMD_SET_BB_FREQ;    name = "own hopping off, at kHz"; break;
@@ -850,6 +851,13 @@ void Ar8030Link::apply_pending_settings() {
             printf("ar8030: %s = %d kept for an air unit that takes it\n", name, item.second);
             continue;
         }
+        // Link Profile likewise (retxcap=1): only to an air unit whose
+        // info says its radio takes it. One byte, with those below; the
+        // saved BALANCED reaching it is today's behaviour stated.
+        if (item.first == CAM_LINK_PROFILE && !air_takes_retx_cap_) {
+            printf("ar8030: %s = %d kept for an air unit that takes it\n", name, item.second);
+            continue;
+        }
         // ar_ldy_gnd 0x89060 builds this one as {cmd 0x23, len 1}: a single
         // byte, unlike most camera settings, which are a u32.
         // Payload width differs per command: ar_ldy_gnd 0x88fd8 writes cmd 0x22
@@ -875,7 +883,8 @@ void Ar8030Link::apply_pending_settings() {
             f = sky_proto.build(cmd, v, sizeof(v));
         } else if (item.first == CAM_STANDBY || item.first == CAM_BW ||
                    item.first == CAM_MAX_BW || item.first == CAM_AIR_LOGS || item.first == CAM_STRIPS ||
-                   item.first == CAM_ANTIFLICKER || item.first == CAM_TDD_PHASE) {
+                   item.first == CAM_ANTIFLICKER || item.first == CAM_TDD_PHASE ||
+                   item.first == CAM_LINK_PROFILE) {
             f = sky_proto.build_u8(cmd, (uint8_t)item.second);
         } else {
             f = sky_proto.build_u32(cmd, (uint32_t)item.second);
@@ -1103,6 +1112,20 @@ void Ar8030Link::note_air_info(const uint8_t *pl, size_t n) {
             if (rc) request_setting(CAM_RING_CAP, ring_cap_ms.load());
         }
     }
+    // Link Profile for the air radio (retxcap=1): likewise a bool of its
+    // own. The saved selection is sent when its info first says it takes
+    // it, so a relink restores it without the menu being touched. No menu
+    // row of its own: RADIO > Link Profile is the one selection, applied
+    // at both ends.
+    {
+        bool rc = false;
+        for (const auto &e : kv)
+            if (e.first == "retxcap" && e.second == "1") rc = true;
+        if (rc != air_takes_retx_cap_) {
+            air_takes_retx_cap_ = rc;
+            if (rc) request_setting(CAM_LINK_PROFILE, air_link_profile());
+        }
+    }
     // The camera settings it applies, where it lists them (cam_ctrl=: the P1
     // fewer than all, the Lites all with Lock current; cam= from an older
     // kestrel-air): the VIDEO tab greys the rest.
@@ -1134,6 +1157,7 @@ void Ar8030Link::note_air_info(const uint8_t *pl, size_t n) {
                 if (air_info_feat_ & kAirFeatAntiFlicker) request_setting(CAM_ANTIFLICKER, antiflicker_hz.load());
                 if (air_takes_tdd_phase_) request_setting(CAM_TDD_PHASE, tdd_phase.load());
                 if (air_takes_ring_cap_) request_setting(CAM_RING_CAP, ring_cap_ms.load());
+                if (air_takes_retx_cap_) request_setting(CAM_LINK_PROFILE, air_link_profile());
             }
             air_run_ = it->second;
         } else { ++it; continue; }

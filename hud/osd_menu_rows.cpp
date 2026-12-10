@@ -395,8 +395,10 @@ const char* OSD::menu_help_text(int tab, int i, const char* fallback) {
         const auto rf = ar_rf_items();
         if (i >= 0 && i < (int)rf.size() && rf[i].second == 17) {
             switch (menu_ar_profile) {
-            case 0:  return "The radio drops its rate at the first errored frames, so few resends and "
-                            "steady latency; indoors the picture can get soft. Enter applies it, no restart.";
+            case 0:  return "The radio drops its rate at the first errored frames, and a block stalled "
+                            "2 frames is dropped at both ends instead of resent: steady latency, a "
+                            "picture given up now and then, indoors the picture can get soft. "
+                            "Enter applies it, no restart.";
             case 2:  return "The rate follows the signal and resends repair what is lost: the most "
                             "picture, latency varies more. Enter applies it, no restart.";
             default: return "The rate follows the signal, at most MCS 8 at 40 MHz, and resends repair what "
