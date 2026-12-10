@@ -182,7 +182,9 @@ class ClockLock {
     // Genlock holds the phase tightly (deadband 200 us, dither ripple
     // <= ~88 us), so the arrival spread that forces the 7 ms knee
     // collapses and the 4 ms beam target is safe with or without beam
-    // racing; the screen uses it as the genlock target.
+    // racing; the screen uses it as the genlock target. Slack Floor
+    // steps below 4 ms pause while genlock is on, so this stays the
+    // 4 ms base or the loosened 6 ms under genlock, as before.
     double beam_target_us() const { return c_.beam_slack_us.load(); }
     // Fast Settle (HUD: DISPLAY > ADVANCED > Fast Settle): the
     // clock-lock-gain-test retune, applied LIVE. The retune fields are
@@ -212,6 +214,11 @@ class ClockLock {
         if (beam_race_.load()) c_.beam_slack_us.store(us);
         else c_.target_slack_us.store(us);
     }
+    // The beam target itself, whichever target is live: Slack Floor and
+    // Genlock raise it from the menu thread (display/slack_floor.hpp),
+    // including while degraded mode has the racing flag off and
+    // set_target_us would write the whole-picture target instead.
+    void set_beam_target_us(double us) { c_.beam_slack_us.store(us); }
     // Beam racing: the lock follows the first strip's ready times, at
     // beam_slack_us instead of target_slack_us. The screen calls this when
     // the mode changes; which event the slack is of is decided by the

@@ -286,6 +286,11 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
         // the lock's slack samples use it, and the lock re-centres the
         // phase on the new deadline.
         receiver.screen->set_commit_lead_us(settings.get(display::setting::commit_lead_us));
+        // Slack Floor (saved setting): the lowest adaptive beam slack
+        // target. Applies live - raising it above the current target
+        // raises the target at once; lowering it only permits future
+        // earned step-downs.
+        receiver.screen->set_slack_floor_us(settings.get(display::setting::slack_floor_us));
         auto preview_sink=std::make_shared<PreviewSink>(thumbnails,receiver.screen);
         auto source_decoder=std::make_shared<hal::SourceDecoder>([&] {
             return platform::make_software_decoder(o.platform,codec,preview_sink,&stop);
@@ -548,6 +553,17 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
                 receiver.screen->set_commit_lead_us(us);
                 return std::string(us == 1200 ? "Commit lead 1.2 ms - live: commits 0.8 ms later, the lock re-centres over the next seconds; margin above the cliff is 0.4 ms, watch for repeats"
                                               : "Commit lead 2.0 ms - live: today's lead, the lock re-centres over the next seconds");
+            }
+            if(id=="slack_floor") {
+                const int us = value;
+                if(us != 4000 && us != 3000 && us != 2500 && us != 2000) throw std::runtime_error("Slack floor is 4000, 3000, 2500 or 2000 us");
+                settings.set(display::setting::slack_floor_us, us);
+                settings.flush();
+                receiver.screen->set_slack_floor_us(us);
+                return std::string(us == 4000 ? "Slack floor 4.0 ms - live: today's behaviour, the beam target never steps below 4 ms"
+                                   : us == 3000 ? "Slack floor 3.0 ms - live: the beam target may earn a step to 3.0 ms on a clean, tight link; a late flip still loosens to 6 ms"
+                                   : us == 2500 ? "Slack floor 2.5 ms - live: the beam target may earn steps to 2.5 ms on a clean, tight link; a late flip still loosens to 6 ms"
+                                                : "Slack floor 2.0 ms - live: the beam target may earn steps to 2.0 ms on a clean, tight link; a late flip still loosens to 6 ms");
             }
             if(id=="dvr_mode") {
                 const bool on = value != 0;
@@ -855,6 +871,11 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
             commit_lead_control.value=settings.get(display::setting::commit_lead_us);
             commit_lead_control.text=commit_lead_control.value == 1200 ? "1.2 ms" : "2.0 ms";
             commit_lead_control.choices={{2000,"2.0 ms"},{1200,"1.2 ms"}};
+            auto& slack_floor_control=model.backend.controls["slack_floor"];
+            slack_floor_control={}; slack_floor_control.known=true; slack_floor_control.enabled=true;
+            slack_floor_control.value=settings.get(display::setting::slack_floor_us);
+            slack_floor_control.text=slack_floor_control.value == 3000 ? "3.0 ms" : slack_floor_control.value == 2500 ? "2.5 ms" : slack_floor_control.value == 2000 ? "2.0 ms" : "4.0 ms";
+            slack_floor_control.choices={{4000,"4.0 ms"},{3000,"3.0 ms"},{2500,"2.5 ms"},{2000,"2.0 ms"}};
             auto& dvr_mode_control=model.backend.controls["dvr_mode"];
             dvr_mode_control={}; dvr_mode_control.known=true; dvr_mode_control.enabled=true;
             dvr_mode_control.value=settings.get(dvr::setting::dvr_strip_tracks) ? 1 : 0;

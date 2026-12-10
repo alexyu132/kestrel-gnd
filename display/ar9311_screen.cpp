@@ -6,6 +6,7 @@
 #include "display/clock_lock.hpp"
 #include "display/commit_lead.hpp"
 #include "display/genlock_guard.hpp"
+#include "display/slack_floor.hpp"
 #include "base/ltrace.hpp"
 #include "base/scheduling_helper.hpp"
 #include <array>
@@ -340,28 +341,40 @@ class Ar9311Screen final : public PlaneScreen {
     // Racing is live: the mode is on and degraded mode has not suspended
     // it. The decoder thread reads this in queue_frame.
     bool racing_live() const { return beam_race_.load() && !beam_degraded_.load(); }
-    // Adaptive beam slack (run thread only, counted in clock_lock_tick):
-    // the 4 ms beam target is the knee of the repeat curve. A late flip
-    // in a second loosens the target to 6 ms (one step, ~+2 ms latency,
-    // ~3x fewer repeats on a typical link); 60 net clean seconds tighten
-    // it back to 4 ms. Net, not consecutive: at the loosened 6 ms target
-    // the repeat rate is ~0.1/s, so a clean second has probability ~0.9
-    // and 60 consecutive clean seconds would need ~4000 s of flight to
-    // occur once - the old rule never fired on a real link and the target
-    // sat at 6 ms. Net counting (clean second +1, dirty second -1,
-    // floor 0) accumulates 60 in ~74 s on a typical link, while a
-    // net-dirty link (late rate above ~0.7/s, a dirty second more often
-    // than a clean one) never accumulates at all - that is the hysteresis
-    // that keeps the target from oscillating. Slow in both directions:
-    // the lock re-converges over ~10 s per step, so this is a
-    // seconds-scale stabiliser, not a per-picture control. Only the beam
-    // target moves - the whole-picture target (HUD slack toggle) is never
-    // touched. Genlock follows beam_slack_us, so a loosened target is
-    // held by genlock too. The /tmp/kestrel-screenlock-target-us hook runs
-    // after this and wins while it exists (an explicit manual override).
-    bool beam_slack_loose_ = false;
-    unsigned beam_slack_clean_s_ = 0;
+    // Adaptive beam slack (run thread only, counted in clock_lock_tick;
+    // the step logic itself is display/slack_floor.hpp): the 4 ms beam
+    // target is the knee of the repeat curve. A late flip in a second
+    // loosens the target to 6 ms; 60 net clean seconds tighten it back
+    // to 4 ms. Slack Floor (below) may permit earned steps under 4 ms;
+    // at its 4.0 ms default this is exactly the old two-level walk.
+    // Only the beam target moves - the whole-picture target (HUD slack
+    // toggle) is never touched. Genlock follows beam_slack_us, so a
+    // loosened target is held by genlock too, and steps below 4 ms
+    // pause while genlock is on so its target stays 4/6 ms as before.
+    // The /tmp/kestrel-screenlock-target-us hook runs after this and
+    // wins while it exists (an explicit manual override; the level
+    // here is unaffected, as the loose flag was).
+    display::SlackFloor slack_floor_;
     unsigned beam_slack_late_ = 0; // late flips this second
+    // Slack Floor (HUD: DISPLAY > ADVANCED > Slack Floor): the lowest
+    // level the walk may step to, us - 4000 (today's behaviour, the
+    // default), 3000, 2500 or 2000. Atomic: set_slack_floor_us (menu
+    // thread) writes it and raises the live beam target at once if the
+    // floor moved above it; clock_lock_tick (run thread) reads it for
+    // the walk and syncs the level. Lowering it drops nothing - it
+    // only permits future step-downs.
+    std::atomic<double> slack_floor_us_{display::kSlackFloorDefaultUs};
+    // Recent racing slack samples for the walk's p01 gate (run thread
+    // only): the last ~10 s, kept apart from lock_slacks_ so the 5 s
+    // log line's stats are undistorted and the gate always judges a
+    // full window, not whatever is left since the last log line.
+    // Racing samples only - cleared while degraded or racing off
+    // (whole-picture ready times are a different distribution), after
+    // a gap or a source change, and when the Commit Lead toggles (the
+    // samples before it were measured to the other deadline).
+    std::deque<double> slack_p01_samples_;
+    uint64_t slack_p01_last_us_ = 0;
+    std::atomic<bool> slack_p01_clear_{false};  // set by set_commit_lead_us
     // Whole-picture slack target from the HUD (DISPLAY > ADVANCED > Slack
     // Target), us. Remembered while beam racing (the lock then runs at
     // beam_slack_us) and applied when racing stops and after a lock reset.
@@ -518,6 +531,11 @@ class Ar9311Screen final : public PlaneScreen {
         // default, so re-apply the remembered one (whole-picture only --
         // while racing the lock runs at beam_slack_us).
         if (!racing) clock_lock_.set_target_us(slack_target_us_.load());
+        // Likewise the Slack Floor walk: a fresh lock's beam target is
+        // the 4 ms base, so a level below it would desync and never
+        // re-descend. Restart the walk at the base (display/
+        // slack_floor.hpp); a loosened level is left as it always was.
+        slack_floor_.fresh_start();
         clock_lock_on_ = true;
         ramp_from_ = ramp_to_ = ppm;
         ramp_start_us_ = 0;
@@ -562,6 +580,7 @@ class Ar9311Screen final : public PlaneScreen {
         }
         if (!source.empty() && source != source_) {
             source_ = source;
+            slack_p01_samples_.clear();  // another air unit's spread
             const auto it = saved_rates_.find(source_);
             if (it != saved_rates_.end()) {
                 const double ppm = it->second / 1000.0;
@@ -618,44 +637,95 @@ class Ar9311Screen final : public PlaneScreen {
             set_in_order(false);
         }
         if (in_order_) ++in_order_s_;
-        // Adaptive beam slack (this body runs once a second). Up fast on
-        // any late flip, down slow after 60 net clean seconds - the
-        // hysteresis is the point: a per-picture or per-second target
-        // would chase the jitter and add its own cadence. Net means a
-        // clean second adds one and a dirty second takes one away (floor
-        // 0), counted since the loosen: 60 consecutive clean seconds is
-        // unreachable on a real link (~4000 s expected at the loosened
-        // rate), while 60 net takes ~74 s on a typical link and never
-        // accumulates on a net-dirty one. The loosen is unchanged: any
-        // late flip loosens at once and restarts the count. set_target_us
-        // while racing writes beam_slack_us (the live target); while
-        // degraded the ClockLock runs at the whole-picture target and this
-        // is skipped.
+        // Adaptive beam slack (this body runs once a second; the walk
+        // is display/slack_floor.hpp). Up fast on any late flip - straight
+        // to 6 ms from any level - down slow after net clean seconds:
+        // 60 for 6 -> 4 ms as always, and below 4 ms only as far as the
+        // Slack Floor setting permits, gated by the recent p01, the
+        // median holding the level, and zero torn/refused pressure. At
+        // the default 4.0 ms floor this is the old two-level walk
+        // exactly. degrade_torn_/degrade_refused_ here are this second's
+        // counts (they reset at the end of the tick, after the degraded
+        // check that also reads them); reading them consumes nothing.
         if (beam_race_ && !beam_degraded_.load()) {
-            if (beam_slack_late_ > 0) {
-                if (!beam_slack_loose_) {
-                    beam_slack_loose_ = true;
-                    clock_lock_.set_target_us(6000);
+            // The p01 gate's window: this second's racing samples join
+            // the last ~10 s. A gap (link down, no judgement seconds)
+            // or a Commit Lead toggle starts it over, so the gate
+            // never judges a stale or mixed-deadline distribution.
+            if (slack_p01_clear_.exchange(false) || now - slack_p01_last_us_ > 2500000)
+                slack_p01_samples_.clear();
+            slack_p01_last_us_ = now;
+            for (const double x : slacks) slack_p01_samples_.push_back(x);
+            while (slack_p01_samples_.size() > 600) slack_p01_samples_.pop_front();
+            // At least ~4 s of samples before the p01 means anything;
+            // the clean count (15+ s) normally refills it long before a
+            // step is judged.
+            const double p01_us = slack_p01_samples_.size() >= 240
+                ? display::slack_percentile_us(
+                      std::vector<double>(slack_p01_samples_.begin(), slack_p01_samples_.end()),
+                      0.01)
+                : -1;
+            display::SlackFloor::Tick tick;
+            tick.late_flips = beam_slack_late_;
+            tick.torn = degrade_torn_;
+            tick.refused = degrade_refused_;
+            tick.median_us = median;
+            tick.p01_us = p01_us;
+            tick.floor_us = slack_floor_us_.load();
+            tick.genlock_on = genlock_.load();
+            const auto event = slack_floor_.tick(tick);
+            using Action = display::SlackFloor::Action;
+            if (event.action == Action::Loosened) {
+                clock_lock_.set_beam_target_us(event.to_us);
+                if (event.from_us == display::kBeamSlackBaseUs)
                     printf("display: beam slack loosened to 6 ms (late flip)\n");
-                    beam_slack_clean_s_ = 0;
-                } else if (beam_slack_clean_s_ > 0) {
-                    --beam_slack_clean_s_;
-                }
-            } else if (beam_slack_loose_ && ++beam_slack_clean_s_ >= 60) {
-                beam_slack_loose_ = false;
-                beam_slack_clean_s_ = 0;
-                clock_lock_.set_target_us(4000);
-                printf("display: beam slack tightened to 4 ms (60 net clean seconds)\n");
+                else
+                    printf("display: beam slack loosened to 6 ms (late flip, was %.1f ms)\n",
+                           event.from_us / 1000.0);
+            } else if (event.action == Action::SteppedDown) {
+                clock_lock_.set_beam_target_us(event.to_us);
+                if (event.from_us == display::kBeamSlackLooseUs)
+                    printf("display: beam slack tightened to 4 ms (60 net clean seconds)\n");
+                else
+                    printf("display: beam slack stepped down to %.1f ms (was %.1f ms, %d net clean seconds, p01 %.0f us, predicted p01 %.0f us, floor %.1f ms)\n",
+                           event.to_us / 1000.0, event.from_us / 1000.0, event.clean_s,
+                           event.p01_us, event.predicted_p01_us, tick.floor_us / 1000.0);
+            } else if (event.action == Action::Blocked) {
+                // Once per reason per level attempt (the state machine
+                // suppresses repeats): a walk that stays at 4 ms must
+                // say whether the gate or the clean count held it.
+                if (event.block == display::SlackFloor::Block::Median)
+                    printf("display: beam slack step to %.1f ms blocked by median gate (median %.0f us, level %.0f us, %d net clean seconds)\n",
+                           event.to_us / 1000.0, event.median_us, event.from_us, event.clean_s);
+                else
+                    printf("display: beam slack step to %.1f ms blocked by p01 gate (p01 %.0f us, predicted p01 %.0f us, need >= %.0f us, %d net clean seconds)\n",
+                           event.to_us / 1000.0, event.p01_us, event.predicted_p01_us,
+                           display::kSlackP01ClearUs, event.clean_s);
             }
+            // Never leave the live target below the floor (or genlock's
+            // 4 ms): the setter raises it the moment the setting flips,
+            // this covers a flip that raced this tick's own write. The
+            // test hook below still wins while it exists.
+            const double min_level =
+                display::SlackFloor::min_level_us(tick.floor_us, tick.genlock_on);
+            if (clock_lock_.beam_target_us() < min_level)
+                clock_lock_.set_beam_target_us(slack_floor_.level_us());
         } else {
-            // Degraded or racing off: the loosened level survives (P2
-            // leaves beam_slack_us untouched by a degrade), so keep the
-            // flag - clearing it here would desync it from the live 6 ms
-            // target and the beam target would stick at 6 ms after a
-            // restore or an off/on cycle, until the next late flip
-            // re-armed it. The clean-second count restarts: the 60 s
-            // must be clean racing seconds.
-            beam_slack_clean_s_ = 0;
+            // Degraded or racing off: the level survives (a degrade
+            // leaves beam_slack_us untouched, and the whole-picture
+            // target runs meanwhile), so keep it - clearing it here
+            // would desync it from the live target and stick the beam
+            // target after a restore or an off/on cycle. The clean
+            // count restarts: it must be clean racing seconds. A raised
+            // floor or genlock still lifts the level, so what resumes
+            // is never below either. The p01 window clears: whole-
+            // picture ready times are a different distribution.
+            slack_floor_.suspended(slack_floor_us_.load(), genlock_.load());
+            slack_p01_samples_.clear();
+            const double min_level = display::SlackFloor::min_level_us(
+                slack_floor_us_.load(), genlock_.load());
+            if (clock_lock_.beam_target_us() < min_level)
+                clock_lock_.set_beam_target_us(slack_floor_.level_us());
         }
         // Stashed for the genlock underrun guard below (same tick).
         late_flips_last_s_ = beam_slack_late_;
@@ -1262,9 +1332,36 @@ class Ar9311Screen final : public PlaneScreen {
         // run the commit at an unadvertised lead.
         if (!display::valid_commit_lead_us(uint64_t(us))) return;
         if (uint64_t(us) == commit_lead_us_.exchange(uint64_t(us))) return;
+        // Slack samples before the toggle were measured to the other
+        // deadline; the Slack Floor p01 window starts over.
+        slack_p01_clear_.store(true);
         wake_.notify_all();
         printf("display: commit lead %.1f ms (margin above the 0.8 ms cliff %.1f ms)\n",
                us / 1000.0, (us - int(display::kCommitCliffUs)) / 1000.0);
+    }
+    // Slack Floor: the lowest level the adaptive walk may step to
+    // (display/slack_floor.hpp). Raising the floor above the live beam
+    // target raises the target at once - never leave it below the
+    // user's floor - and the walk's level syncs at its next tick.
+    // Lowering it drops nothing: it only permits future earned
+    // step-downs. The beam target is written directly, not through
+    // set_target_us: while degraded the ClockLock's racing flag is
+    // off and that would write the whole-picture target instead.
+    void set_slack_floor_us(int us) override {
+        // Only 4000/3000/2500/2000 are valid (the change handler
+        // enforces it); ignore anything else, so a hand-edited settings
+        // value cannot run the walk at an unadvertised floor.
+        if (!display::valid_slack_floor_us(double(us))) return;
+        if (double(us) == slack_floor_us_.exchange(double(us))) return;
+        const double beam = clock_lock_.beam_target_us();
+        if (beam < double(us)) {
+            clock_lock_.set_beam_target_us(double(us));
+            printf("display: slack floor %.1f ms - beam slack raised to %.1f ms at once (was %.1f ms)\n",
+                   us / 1000.0, us / 1000.0, beam / 1000.0);
+        } else {
+            printf("display: slack floor %.1f ms%s\n", us / 1000.0,
+                   us == 4000 ? " (today's behaviour)" : " (steps below 4 ms must be earned)");
+        }
     }
     void set_genlock(bool on) override {
         if (on == genlock_) return;
@@ -1273,6 +1370,15 @@ class Ar9311Screen final : public PlaneScreen {
         if (!on) genlock_resume_ = true;  // the panel lock restarts on the screen thread
         printf("display: genlock %s (the camera chases the panel; the panel trim %s)\n", on ? "on" : "off",
                on ? "freezes" : "resumes");
+        // Genlock chases the beam target and holds 4 ms (or the
+        // loosened 6 ms), as it always has: a Slack Floor level below
+        // 4 ms raises to 4 at once, and steps below pause while
+        // genlock is on (display/slack_floor.hpp).
+        if (on && clock_lock_.beam_target_us() < display::kBeamSlackBaseUs) {
+            printf("display: beam slack raised to 4.0 ms for genlock (was %.1f ms; Slack Floor steps below 4 ms pause while genlock is on)\n",
+                   clock_lock_.beam_target_us() / 1000.0);
+            clock_lock_.set_beam_target_us(display::kBeamSlackBaseUs);
+        }
     }
     void set_genlock_sender(std::function<void(int32_t)> send) override {
         genlock_send_ = std::move(send);

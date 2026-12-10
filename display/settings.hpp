@@ -92,6 +92,18 @@ inline constexpr Setting<int> clock_lock_fast_settle{"clock_lock_fast_settle", 0
 // wake can miss the vblank and repeat a refresh. Applies live: the next
 // commit deadline and the next slack sample use the new lead.
 inline constexpr Setting<int> commit_lead_us{"commit_lead_us", 2000};
+// Slack Floor (DISPLAY > ADVANCED): the lowest beam-racing slack target
+// the adaptive walk may step down to, us (display/slack_floor.hpp).
+// 4000 is today's behaviour and the default - the beam target is 4 ms,
+// loosening to 6 ms on a late flip and tightening back after 60 net
+// clean seconds. A lower floor (3000/2500/2000) permits earned steps
+// below 4 ms (net clean seconds, a p01 gate, no torn/refused pressure);
+// any late flip still loosens straight to 6 ms. Beam racing only:
+// whole-picture Slack Target is unchanged, and genlock still holds
+// 4 ms (steps below pause while it is on). Applies live: raising the
+// floor above the current target raises the target at once; lowering
+// it only permits future step-downs.
+inline constexpr Setting<int> slack_floor_us{"slack_floor_us", 4000};
 // VSync (atomic commits) or not; no display at all (benchmarks).
 inline constexpr Setting<bool> vsync{"vsync", false};
 inline constexpr Setting<bool> no_display{"no_display", false};

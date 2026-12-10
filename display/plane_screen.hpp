@@ -46,6 +46,11 @@ class PlaneScreen : public hal::FrameSink {
     // screen commits, us - 2000 (the default) or 1200
     // (display/commit_lead.hpp). Applies live; other screens ignore it.
     virtual void set_commit_lead_us(int) {}
+    // Slack Floor (Ar9311Screen only): the lowest adaptive beam slack
+    // target, us - 4000 (the default, today's behaviour), 3000, 2500
+    // or 2000 (display/slack_floor.hpp). Applies live; other screens
+    // ignore it.
+    virtual void set_slack_floor_us(int) {}
     // Genlock (Ar9311Screen only): the air unit's camera phase chases this
     // panel's vblank. Other screens ignore it. The sender carries the phase
     // error (us, + = the camera's frame starts late) to the air unit; the
