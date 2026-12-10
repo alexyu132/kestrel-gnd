@@ -27,7 +27,7 @@ Ar8030Link::Ar8030Link(radio::Model& model, const Ar8030Config& cfg,
       air_bw(cfg.air_bw), max_kbps(cfg.max_kbps), max_exp_us(cfg.max_exp_us), antiflicker_hz(cfg.antiflicker_hz), strips(cfg.strips),
       early_strip_frac(cfg.early_strip_frac), ring_cap_ms(cfg.ring_cap_ms), tdd_phase(cfg.tdd_phase), air_logs(cfg.air_logs),
       stream_decode(cfg.stream_decode), max_bw_mhz(cfg.max_bw_mhz), max_mcs(cfg.max_mcs),
-      steady(cfg.steady), radio_fw(cfg.radio_fw), link_profile(cfg.link_profile), frame_mode(cfg.frame_mode),
+      steady(cfg.steady), bw_auto(cfg.bw_auto), radio_fw(cfg.radio_fw), link_profile(cfg.link_profile), frame_mode(cfg.frame_mode),
       replay_stock_rf(cfg.replay_stock_rf), msp_bb_port(cfg.msp_bb_port),
       dump_path(cfg.dump_path), replay_path(cfg.replay_path),
       video_dump_path(cfg.video_dump_path), decode_enabled(cfg.decode_enabled),
@@ -67,7 +67,7 @@ Ar8030Link::~Ar8030Link() { disconnect_bb(); }
 // loads with restarts it here.
 void Ar8030Link::apply(const radio::Command& c) {
     using namespace radio;
-    static_assert(std::variant_size_v<Command> == 20, "a new command: carry it out here (and save it in Model::save if it is a setting)");
+    static_assert(std::variant_size_v<Command> == 21, "a new command: carry it out here (and save it in Model::save if it is a setting)");
     if (const auto* a = std::get_if<cmd::AirLogs>(&c)) {
         air_logs = a->on;
         request_setting(CAM_AIR_LOGS, a->on);
@@ -150,6 +150,13 @@ void Ar8030Link::apply(const radio::Command& c) {
     } else if (const auto* a = std::get_if<cmd::Steady>(&c)) {
         steady = a->on;
         caps_now(true);
+    } else if (const auto* a = std::get_if<cmd::BwAuto>(&c)) {
+        // Our radio's width policy: sent live (request 0x0c5a0039,
+        // send_caps), at once and at every link-up while on. The air
+        // unit's radio has no width policy; it follows our requests, and
+        // its Max Bandwidth cap already went by sky cmd.
+        bw_auto = a->on;
+        caps_now(true);
     } else if (const auto* a = std::get_if<cmd::ChannelHop>(&c)) {
         // No longer FIXED; AUTO's pick is made now.
         chan_fixed_mhz = 0;
@@ -185,6 +192,7 @@ radio::State Ar8030Link::held() const {
     s.ring_cap_ms = ring_cap_ms;
     s.max_bw_mhz = max_bw_mhz;
     s.steady = steady;
+    s.bw_auto = bw_auto;
     s.chan_auto = chan_auto;
     s.chan_hop = chan_hop;
     s.bind_state = bind_state.load();

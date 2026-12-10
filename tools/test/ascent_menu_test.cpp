@@ -19,6 +19,7 @@ struct Radio : gnd::Radio {
     Ticket set_max_mcs(int) override {return {};}
     Ticket set_max_bandwidth(int) override {return {};}
     Ticket set_steady(bool) override {return {};}
+    Ticket set_bw_auto(bool) override {return {};}
     Ticket set_channel(int f) override {changed=f;return {1,f};}
     Ticket set_channel_auto(bool hop) override {auto_hop=hop?1:0;return {};}
     void region_changed() override {}

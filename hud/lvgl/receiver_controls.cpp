@@ -147,6 +147,7 @@ void ReceiverControls::update(BackendState& state, uint64_t now) {
     choice("power",ar_pwr_top(power_now),power_known,g.rf_caps & gnd::RF_CAP_POWER,powers,
            "The radio does not expose power control.");
     choice("max_bw",g.max_bw_mhz,true,g.radio_fw==1,table(kArMaxBwVals,kArMaxBwLabels,kArMaxBwCount),"Requires Open8030.");
+    choice("bw_auto",g.bw_auto,true,g.radio_fw==1,{{0,"OFF"},{1,"AUTO"}},"Requires Open8030.");
 
     choice("standby",u.standby,u.standby_n,true,{{0,"OFF"},{1,"ON"}});
     std::vector<ReceiverChoice> mcs{{-1,"AUTO"}};
@@ -200,6 +201,7 @@ std::string ReceiverControls::apply(const std::string& id,int value,uint64_t now
         air_.set_tx_power(encoded);
     }
     else if(id=="max_bw") ground_.set_max_bandwidth(value);
+    else if(id=="bw_auto") ground_.set_bw_auto(value!=0);
     else if(id=="standby") unit_.set_standby(value!=0);
     else if(id=="max_mcs") ground_.set_max_mcs(value);
     else if(id=="link_profile") ground_.set_link_profile(value);

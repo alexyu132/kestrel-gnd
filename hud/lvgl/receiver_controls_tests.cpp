@@ -33,6 +33,7 @@ struct Ground : Fake<gnd::Radio,gnd::RadioState> {
     Ticket set_max_mcs(int v) override {return request(v);}
     Ticket set_max_bandwidth(int v) override {return request(v);}
     Ticket set_steady(bool v) override {return request(v);}
+    Ticket set_bw_auto(bool v) override {return request(v);}
     Ticket set_channel(int v) override {return request(v);}
     Ticket set_channel_auto(bool) override {return {};}
     void region_changed() override {}
@@ -240,6 +241,14 @@ int main() {
         bool bad_profile=false;
         try {controls.apply("link_profile",3,now);} catch(const std::invalid_argument&) {bad_profile=true;}
         check(bad_profile,"Reject an unknown link profile");
+        // Auto Bandwidth: OFF by default (manual to the cap), AUTO sent live.
+        check(has_row("bw_auto") && state.controls.at("bw_auto").choices.size()==2 &&
+              state.controls.at("bw_auto").value==0,"Native radio menu offers Auto Bandwidth, OFF by default");
+        controls.apply("bw_auto",1,now); check(ground.last==1,"AUTO sends bw_auto on");
+        controls.apply("bw_auto",0,now); check(ground.last==0,"OFF sends bw_auto off");
+        bool bad_bwa=false;
+        try {controls.apply("bw_auto",2,now);} catch(const std::invalid_argument&) {bad_bwa=true;}
+        check(bad_bwa,"Reject an unknown Auto Bandwidth value");
         controls.apply("power_mode",1,now);
         check(air.last==101,"Stock Lite AUTO selects its supported 100mW cap");
         air.value.tx_power_want_mw=101; ++air.revision; controls.update(state,now);
@@ -263,7 +272,8 @@ int main() {
         try {controls.apply("power",500,now);} catch(const std::invalid_argument&) {bad_power=true;}
         check(bad_power,"P1 never offers unsupported 500mW");
         ground.value.radio_fw=0;++ground.revision;controls.update(state,now);
-        check(!state.controls.at("max_bw").enabled,"Native width control requires Open8030");
+        check(!state.controls.at("max_bw").enabled && !state.controls.at("bw_auto").enabled,
+              "Native width controls require Open8030");
         ground.value.radio_fw=1;ground.value.link.active=false;++ground.revision;controls.update(state,now);
         check(!state.controls.at("max_bw").enabled && !state.controls.at("power_mode").enabled,
               "Disconnected radio cannot apply power or bandwidth");

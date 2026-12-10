@@ -38,6 +38,9 @@ std::vector<std::pair<const char*, int>> OSD::ar_rf_items() const {
     // The widest the link may go (Open8030: live, the width policy decides
     // below it; stock: 20 or 40, the radio restarts).
     v.push_back({"Max Bandwidth", 11});
+    // Open8030 on the goggle: the width follows the SNR under that cap
+    // (AUTO), or runs manual to it (OFF, the P1 config's own behaviour).
+    if (link_->radio_fw == 1) v.push_back({"Auto Bandwidth", 18});
     v.push_back({"VRX Radio Firmware", 13});
     // Open8030 on the goggle: which of its radio configs it runs.
     if (link_->radio_fw == 1) v.push_back({"Link Profile", 17});
@@ -1149,6 +1152,7 @@ void OSD::menu_apply_change(int tab, int index, int dir) {
                case 12: menu_ar_frame = menu_step(menu_ar_frame, dir, kArFrameCount); break;  // applied on Enter
                case 13: menu_ar_fw = menu_step(menu_ar_fw, dir, kArFwCount); break;  // applied on Enter
                case 17: menu_ar_profile = menu_step(menu_ar_profile, dir, kArProfileCount); break;  // applied on Enter
+               case 18: menu_ar_bwauto = menu_ar_bwauto ? 0 : 1; break;  // applied on Enter
                default: break;
            }
        }
@@ -1455,6 +1459,9 @@ void OSD::menu_value_text(int tab, int i, char* val_buf, size_t cap) {
                     break;
                 case 17:    // Link Profile
                     snprintf(val_buf, cap, "< %s >", kArProfileLabels[menu_ar_profile]);
+                    break;
+                case 18:    // Auto Bandwidth
+                    snprintf(val_buf, cap, "< %s >", menu_ar_bwauto ? "AUTO" : "OFF");
                     break;
                 default: break;
             }

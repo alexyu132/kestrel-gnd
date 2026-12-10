@@ -221,6 +221,15 @@ void Ar8030Link::publish_link_stats() {
     st.frame_mode_asked = air_ver_seen_ && !air_kestrel_ ? 0 : frame_mode.load();   // stock air: standard
 
     last_link_kbps = st.rx_data_rate_kbps;   // for the periodic stat line
+    // A width change, with the context a range walk reads it by (Auto
+    // Bandwidth's steps, and the link-up widening): the 3 s line carries
+    // the steady state, this the moment it moved.
+    if (st.bw_step >= 0 && last_bw_idx.load() >= 0 && st.bw_step != last_bw_idx.load())
+        printf("ar8030: link width %s -> %s MHz (auto bandwidth %s, snr=%.1fdB mcs=%d dist=%d frame=%.0fus)\n",
+               gnd::bw_step_label(last_bw_idx.load()), gnd::bw_step_label(st.bw_step),
+               bw_auto ? "AUTO" : "off", (double)st.snr,
+               st.rx_mcs_val >= 0 ? ar_mcs_label(st.rx_mcs_val) : -99,
+               stat_dist_.load(), (double)st.frame_us);
     last_bw_idx    = st.bw_step;           // live RF bandwidth gear
 
     if (st.tx_freq > 0) link_freq_mhz = st.tx_freq;
@@ -474,12 +483,13 @@ void Ar8030Link::update_stats(size_t frame_size) {
             const long rs_ds = rs_ok ? (long)(rs_s - rs_s0) : -1;
             rs_b0 = rs_b; rs_k0 = rs_k; rs_s0 = rs_s;
             printf("ar8030: rx=%llu bytes nals=%llu frames=%llu lost=%llu telemetry_drained=%llu"
-                   " msp=%llu mcs=%d bw=%s MHz link=%.2f Mbps video=%.2f Mbps dist=%d"
+                   " msp=%llu mcs=%d bw=%s MHz bwauto=%s link=%.2f Mbps video=%.2f Mbps dist=%d"
                    " air=%.1fms stale=%llu foreign=%llu snr=%.1fdB freq=%d gains=%d/%d"
                    " damaged=%llu/%llu resent=%ld/%ld stalled=%ld\n",
                    total_bytes, nal_count, (unsigned long long)video_.frames_seen(), frames_lost,
                    ctrl_bytes,
-                   msp_bytes, mcs >= 0 ? ar_mcs_label(mcs) : -99, gnd::bw_step_label(last_bw_idx.load()), last_link_kbps.load() / 1000.0,
+                   msp_bytes, mcs >= 0 ? ar_mcs_label(mcs) : -99, gnd::bw_step_label(last_bw_idx.load()),
+                   bw_auto ? "AUTO" : "off", last_link_kbps.load() / 1000.0,
                    video_bw / 125000.0, dist_m,
                    air_delay_ms < 0.0f ? 0.0f : air_delay_ms, stale_pics, video_.foreign_slices(),
                    stat_snr_x10_.load() / 10.0, link_freq_mhz.load(),

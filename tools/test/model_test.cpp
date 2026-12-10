@@ -47,6 +47,7 @@ struct FakeLink : radio::Link {
         if (const auto* m = std::get_if<radio::cmd::MaxBandwidth>(&c)) h.max_bw_mhz = m->mhz;
         if (const auto* m = std::get_if<radio::cmd::Firmware>(&c)) h.radio_fw = m->firmware;
         if (const auto* m = std::get_if<radio::cmd::LinkProfile>(&c)) h.link_profile = m->profile;
+        if (const auto* m = std::get_if<radio::cmd::BwAuto>(&c)) h.bw_auto = m->on;
         if (const auto* m = std::get_if<radio::cmd::ChannelHop>(&c)) h.chan_hop = m->hop;
         if (const auto* m = std::get_if<radio::cmd::ScanScreen>(&c)) scan = m->open;
     }
@@ -334,6 +335,12 @@ static void commands_test(Rig& b, HudLike& h) {
     CHECK(b.model.radio().set_link_profile(-1).value == 1);
     b.model.take_commands(f);                   // carried out: held and shown
     CHECK(std::get<radio::cmd::LinkProfile>(f.applied.back()).profile == 1 && f.h.link_profile == 1);
+    // Auto Bandwidth: OFF until asked, saved as asked.
+    CHECK(st.get(rs::ar8030_bw_auto) == 0);
+    CHECK(b.model.radio().set_bw_auto(true).value == 1 && st.get(rs::ar8030_bw_auto) == 1);
+    b.model.take_commands(f);
+    CHECK(std::get<radio::cmd::BwAuto>(f.applied.back()).on == 1 && f.h.bw_auto == 1);
+    CHECK(b.model.radio().set_bw_auto(false).value == 0 && st.get(rs::ar8030_bw_auto) == 0);
     // Max Exposure: saved too, none until asked.
     CHECK(st.get(rs::ar8030_max_exp_us) == 0);
     const Ticket te = b.model.encoder().set_max_exposure(2000);

@@ -111,6 +111,7 @@ struct RadioState {
     int frame_mode = 0;
     int max_bw_mhz = 0;
     int steady = 0;
+    int bw_auto = 0;          // width follows SNR under the cap (Open8030 here)
     bool chan_auto = false;    // channel adaptation on
     int chan_hop = 0;          // AUTO HOP (1) or AUTO (0)
     unsigned rf_caps = 0;      // RfCap: the RF controls it accepted
@@ -130,6 +131,7 @@ public:
     virtual Ticket set_max_mcs(int mcs) = 0;          // -1: none
     virtual Ticket set_max_bandwidth(int mhz) = 0;    // 0: no cap
     virtual Ticket set_steady(bool on) = 0;           // RADIO > Steady Latency
+    virtual Ticket set_bw_auto(bool on) = 0;          // RADIO > Auto Bandwidth: live, no restart
     // The channel page. A channel picked: both ends move there, FIXED from
     // then on. AUTO or AUTO HOP: its pick is made now. Search: from a picked
     // channel, the ground searches again.

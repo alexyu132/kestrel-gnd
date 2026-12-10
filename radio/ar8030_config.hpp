@@ -68,6 +68,7 @@ struct Ar8030Config {
     int max_bw_mhz = 40;             // ar8030_max_bw_mhz: 5/10/20/40, 0 AUTO (stock: 20 or 40)
     int max_mcs = -1;                // ar8030_max_mcs: Open8030 here, -1 none
     int steady = 0;                  // ar8030_steady: Open8030 here
+    int bw_auto = 0;                 // ar8030_bw_auto: Open8030 here, width follows SNR under the cap
     int radio_fw = 0;                // ar8030_firmware: 0 stock, 1 Open8030 (bb_only.sh loads it)
     int link_profile = 1;            // ar8030_link_profile: 0 low latency, 1 balanced, 2 quality (sent live)
     int frame_mode = 2;              // ar8030_frame_mode: 2 short, 0 standard

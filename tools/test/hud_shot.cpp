@@ -145,6 +145,7 @@ struct FakeRadio : Fake<gnd::Radio> {
     Ticket set_max_mcs(int mcs) override { return ask(mcs); }
     Ticket set_max_bandwidth(int mhz) override { return ask(mhz); }
     Ticket set_steady(bool on) override { return ask(on); }
+    Ticket set_bw_auto(bool on) override { return ask(on); }
     Ticket set_channel(int) override { return ask(0); }
     Ticket set_channel_auto(bool hop) override { return ask(hop); }
     void search_channels() override {}

@@ -40,6 +40,13 @@ inline constexpr Setting<int> ar8030_early_strip_frac{"ar8030_early_strip_frac",
 // latency. Sent once its info says ringcap=1.
 inline constexpr Setting<int> ar8030_ring_cap_ms{"ar8030_ring_cap_ms", 0};
 inline constexpr Setting<int> ar8030_max_bw_mhz{"ar8030_max_bw_mhz", 40};
+// RADIO > Auto Bandwidth: Open8030 here follows the SNR with the link width
+// (1), under the Max Bandwidth cap, instead of running manual to the cap
+// (0, the default: today's behaviour on the P1 goggle, whose radio config
+// ships bw_auto off). Sent live and at every link-up while on (request
+// 0x0c5a0039, send_caps); off is sent only from the menu, to lift an on, so
+// a radio whose config enables it (VRX Pro) keeps it until told otherwise.
+inline constexpr Setting<int> ar8030_bw_auto{"ar8030_bw_auto", 0};
 inline constexpr Setting<int> ar8030_max_mcs{"ar8030_max_mcs", -1};
 inline constexpr Setting<int> ar8030_steady{"ar8030_steady", 0};
 // The VRX's radio firmware (1 Open8030 where it is on the unit, 0 stock) and

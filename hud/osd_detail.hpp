@@ -92,12 +92,14 @@ static const uint16_t kAirAntiFlickerFeat = 0x8000;   // = Ar8030Link::kAirFeatA
 // (the radio's Ar8030Link::kAirFeatStrips).
 using air::kArStripsVals; using air::kArStripsLabels; using air::kArStripsCount; using air::ar_strips_index;
 static const uint16_t kAirStripsFeat = 0x2000;   // = Ar8030Link::kAirFeatStrips
-// Max Bandwidth: how wide the video link may go. The goggle's radio widens it
-// by itself on a good link (bw_auto), to 40 MHz with fpvOS's radio config -
-// more throughput and a shorter frame, less range - or 20 with its 20 MHz one
-// (bb_only.sh picks it from ar8030_max_bw_mhz). Any air unit follows. With
-// Open8030 on the goggle, AUTO (the radio's own config, nothing sent), 5 and
-// 10 too, taken live (SET 22). The table: system/air/bandwidth.hpp.
+// Max Bandwidth: how wide the video link may go. Manual to the cap by
+// default (the P1 config ships bw_auto off; VRX Pro's generated one enables
+// it), or following the SNR under it with Auto Bandwidth AUTO below. Any air
+// unit follows. With Open8030 on the goggle, AUTO (no cap sent; the config's
+// range limits), 5 and 10 too, taken live (SET 22). The table:
+// system/air/bandwidth.hpp.
+// Auto Bandwidth (Open8030 on the goggle): OFF manual to the cap, AUTO the
+// width follows the SNR under it (ar8030_bw_auto, request 0x0c5a0039).
 // Max MCS (Open8030 on the goggle): the highest MCS its receive policy may
 // use - AUTO (none), or MCS 0..11. Lower: fewer blocks sent again (the radio
 // part's latency tail), less throughput.

@@ -173,9 +173,12 @@ Ascent VRX and P1 goggles use the same 40 MHz default bandwidth cap as
 VRX Pro. A saved bandwidth selection takes precedence. Native RADIO exposes
 Max Bandwidth (AUTO, 5, 10, 20, 40 MHz) and separate TX Power Mode
 (FIXED/AUTO) and TX Power controls, using the connected air unit's supported
-levels. In AUTO power mode, TX Power is the upper limit. Bandwidth AUTO leaves
-the firmware policy in control; it does not enable bandwidth adaptation.
-Saved bandwidth, MCS, steady-latency and channel policies are restored at startup.
+levels. In AUTO power mode, TX Power is the upper limit. Bandwidth AUTO sends
+no cap, so the radio config's range is the limit. Auto Bandwidth (OFF/AUTO,
+default OFF) is separate: AUTO lets the Open8030 width policy follow the SNR
+under the cap, narrowing at range and widening close in; OFF runs manual to
+the cap, as the P1 config ships. Saved bandwidth, MCS, steady-latency and
+channel policies are restored at startup.
 
 On the tested Ascent VRX with stock Ascent Lite 18.21.10, explicit 5, 10 and
 20 MHz selections sustain video. Selecting 40 MHz repeatedly drops the link;

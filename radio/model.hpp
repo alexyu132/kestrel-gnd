@@ -99,6 +99,7 @@ public:
     Ticket set_max_mcs(int mcs) override;
     Ticket set_max_bandwidth(int mhz) override;
     Ticket set_steady(bool on) override;
+    Ticket set_bw_auto(bool on) override;
     Ticket set_channel(int mhz) override;
     Ticket set_channel_auto(bool hop) override;
     void search_channels() override;

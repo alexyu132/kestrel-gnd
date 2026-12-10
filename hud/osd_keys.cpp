@@ -201,6 +201,7 @@ void OSD::handle_key(int key) {
              menu_ar_steady = rs.steady;
              menu_ar_fw = rs.radio_fw;
              menu_ar_profile = rs.link_profile;
+             menu_ar_bwauto = rs.bw_auto;
              menu_refresh_options();      // seeded: work out what row 0 shows
         }
         render_requested = true;
@@ -473,6 +474,10 @@ void OSD::handle_key(int key) {
                         case 17:
                             // Saved; a change restarts the radio with that config.
                             asked_.profile = parts_.radio.set_link_profile(menu_ar_profile);
+                            break;
+                        case 18:
+                            // Saved and sent to our radio now; again at every link-up while AUTO.
+                            asked_.bwauto = parts_.radio.set_bw_auto(menu_ar_bwauto == 1);
                             break;
                         case 9:
                             // Bind. Parked for the RX thread - the menu runs on the

@@ -139,6 +139,7 @@ struct State {
     int ring_cap_ms = 0;           // the packet ring's age cap, ms (0: off, else 8 or 4)
     int max_bw_mhz = 0;
     int steady = 0;
+    int bw_auto = 0;               // width follows SNR under the cap (Open8030 here)
     bool chan_auto = false;        // channel adaptation on
     int chan_hop = 0;              // AUTO HOP (1) or AUTO (0)
     int bind_state = 0;            // gnd::BindState
@@ -153,7 +154,7 @@ inline bool operator==(const State& a, const State& b) {
     return a.radio_fw == b.radio_fw && a.link_profile == b.link_profile && a.tx_power_mw == b.tx_power_mw &&
            a.tx_power_want_mw == b.tx_power_want_mw && a.max_mcs == b.max_mcs &&
            a.frame_mode == b.frame_mode && a.max_kbps == b.max_kbps && a.max_exp_us == b.max_exp_us && a.antiflicker_hz == b.antiflicker_hz && a.strips == b.strips && a.early_strip_frac == b.early_strip_frac && a.ring_cap_ms == b.ring_cap_ms && a.max_bw_mhz == b.max_bw_mhz &&
-           a.steady == b.steady && a.chan_auto == b.chan_auto && a.chan_hop == b.chan_hop &&
+           a.steady == b.steady && a.bw_auto == b.bw_auto && a.chan_auto == b.chan_auto && a.chan_hop == b.chan_hop &&
            a.bind_state == b.bind_state && a.bind_secs_left == b.bind_secs_left && a.bind_peer == b.bind_peer &&
            a.commands_taken == b.commands_taken && a.resend_known == b.resend_known;
 }
@@ -179,6 +180,7 @@ struct LinkProfile { int profile; };   // 0 low latency, 1 balanced, 2 quality
 struct FrameMode { int mode; };
 struct MaxMcs { int mcs; };
 struct Steady { int on; };
+struct BwAuto { int on; };             // width follows SNR under the Max Bandwidth cap
 struct ChannelHop { int hop; };
 struct VideoMode { int index; };
 struct Bind {};
@@ -190,7 +192,7 @@ using Command = std::variant<cmd::AirLogs, cmd::CameraSetting, cmd::RfControl,
                              cmd::MaxMcs, cmd::Steady, cmd::ChannelHop, cmd::VideoMode, cmd::Bind,
                              cmd::RegionChanged, cmd::ScanScreen, cmd::MaxExposure, cmd::Strips,
                              cmd::LinkProfile, cmd::AntiFlicker, cmd::EarlyStripFrac,
-                             cmd::RingCap>;
+                             cmd::RingCap, cmd::BwAuto>;
 
 // A command as the radio's queue holds it: numbered in the order it was
 // asked (from 1; 0 is no command).
@@ -219,6 +221,8 @@ inline void normalize(Command& c) {
     } else if (auto* a = std::get_if<cmd::MaxMcs>(&c)) {
         a->mcs = a->mcs >= 0 && a->mcs <= 13 ? a->mcs : -1;
     } else if (auto* a = std::get_if<cmd::Steady>(&c)) {
+        a->on = a->on ? 1 : 0;
+    } else if (auto* a = std::get_if<cmd::BwAuto>(&c)) {
         a->on = a->on ? 1 : 0;
     } else if (auto* a = std::get_if<cmd::ChannelHop>(&c)) {
         a->hop = a->hop ? 1 : 0;

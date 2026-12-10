@@ -85,6 +85,10 @@ Ticket GroundRadioPart::set_steady(bool on) {
     const CommandMsg m = m_.post(cmd::Steady{on ? 1 : 0});
     return ticket(m, std::get<cmd::Steady>(m.c).on);
 }
+Ticket GroundRadioPart::set_bw_auto(bool on) {
+    const CommandMsg m = m_.post(cmd::BwAuto{on ? 1 : 0});
+    return ticket(m, std::get<cmd::BwAuto>(m.c).on);
+}
 // A channel picked is FIXED from here on: AUTO HOP is off with it (the
 // ticket's value is the hop's).
 Ticket GroundRadioPart::set_channel(int mhz) {
@@ -147,6 +151,8 @@ void Model::save(Settings& s, const Command& c) {
         s.set(setting::ar8030_max_mcs, a->mcs);
     } else if (const auto* a = std::get_if<cmd::Steady>(&c)) {
         s.set(setting::ar8030_steady, a->on);
+    } else if (const auto* a = std::get_if<cmd::BwAuto>(&c)) {
+        s.set(setting::ar8030_bw_auto, a->on);   // sent to the radio at every link-up while on
     } else if (const auto* a = std::get_if<cmd::ChannelHop>(&c)) {
         s.set(setting::ar8030_chan_mhz, 0);                // no longer FIXED
         s.set(setting::ar8030_chan_hop, a->hop);
@@ -208,6 +214,7 @@ void Model::held(const State& h) {
     radio_s_.frame_mode = h.frame_mode;
     radio_s_.max_bw_mhz = h.max_bw_mhz;
     radio_s_.steady = h.steady;
+    radio_s_.bw_auto = h.bw_auto;
     radio_s_.chan_auto = h.chan_auto;
     radio_s_.chan_hop = h.chan_hop;
     radio_s_.bind_state = h.bind_state;

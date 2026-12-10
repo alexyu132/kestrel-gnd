@@ -276,6 +276,7 @@ class Ar8030Link : public radio::Link, private radio::VideoOut::Source {
         std::atomic<int>  max_bw_mhz; // ar8030_max_bw_mhz: the video link bandwidth cap sent at link-up, 5/10/20/40, 0 AUTO (stock: 20 or 40)
         std::atomic<int>  max_mcs;    // ar8030_max_mcs: Open8030 here, the highest MCS its receive policy may use (-1: none)
         std::atomic<int>  steady;     // ar8030_steady: Open8030 here, a block sent again steps its MCS down (0/1)
+        std::atomic<int>  bw_auto;    // ar8030_bw_auto: Open8030 here, width follows SNR (request 0x0c5a0039)
         // Open8030 here: the caps are due (at link-up, from the menu) while the
         // count in caps_req_'s bits 1.. is past caps_sent_, the one send_caps
         // last had taken; bit 0: from the menu, AUTO / off sent too, to lift

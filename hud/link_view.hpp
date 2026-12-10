@@ -12,7 +12,7 @@ namespace hud {
 
 // What the menu asked, each with its ticket (Ticket::seq 0: nothing asked).
 struct Asked {
-    Ticket kbps, bw, frame, mcs, steady, fw, profile, hop, exp, strips, antiflicker;
+    Ticket kbps, bw, frame, mcs, steady, bwauto, fw, profile, hop, exp, strips, antiflicker;
 };
 
 struct LinkView {
@@ -28,6 +28,7 @@ struct LinkView {
     int strips = 1;
     int max_bw_mhz = 0;
     int steady = 0;
+    int bw_auto = 0;
     bool chan_auto = false;        // channel adaptation on
     int chan_hop = 0;              // AUTO HOP (1) or AUTO (0)
     int bind_state = 0;            // gnd::BindState

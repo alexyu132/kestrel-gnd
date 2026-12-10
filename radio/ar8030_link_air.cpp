@@ -1310,9 +1310,11 @@ void Ar8030Link::send_caps() {
     // (request 0x0c5a0036). Our radio keeps both until changed; sent again at
     // every link-up all the same. Every 2 s until all are taken (SET 22 waits
     // for the link); -95 (a radio without the request) counts as taken.
-    // Bandwidth AUTO / steady off: nothing sent at link-up, the radio runs on
-    // its own config; chosen from the menu, sent once (40 MHz, steady off) to
-    // lift what was set before. The MCS cap goes at every link-up, AUTO too.
+    // Bandwidth AUTO / steady off / Auto Bandwidth off: nothing sent at
+    // link-up, the radio runs on its own config (the P1 config ships bw_auto
+    // off, VRX Pro's on -- off here must not turn VRX Pro's off); chosen from
+    // the menu, sent once (40 MHz, steady off, bw_auto off) to lift what was
+    // set before. The MCS cap goes at every link-up, AUTO too.
     bb_dev_handle_t *dev = (bb_dev_handle_t *)bb_dev;
     const uint64_t t = now_ms();
     const unsigned req = caps_req_.load();   // before the caps are read: one changed after it goes again
@@ -1322,7 +1324,7 @@ void Ar8030Link::send_caps() {
             tried = t;
             const bool live = (req & 1) != 0;
             const int mhz = max_bw_mhz;
-            int rc_bw = 1, rc_mcs = 1, rc_st = 1, rc_lp = 1;   // 1: not sent
+            int rc_bw = 1, rc_mcs = 1, rc_st = 1, rc_lp = 1, rc_bwa = 1;   // 1: not sent
             if (mhz > 0 || live) {
                 const uint8_t gear = mhz == 0 || mhz >= 40 ? 5 : mhz >= 20 ? 4 : mhz >= 10 ? 3 : 2;
                 bb_set_bandwidth_t p;
@@ -1352,20 +1354,30 @@ void Ar8030Link::send_caps() {
                 const uint8_t st = steady ? 1 : 0;
                 rc_st = arlink_request(0x0c5a0037, &st, 1, nullptr, 0, &got, 500);
             }
+            // RADIO > Auto Bandwidth: the width follows the SNR under the
+            // cap above (request 0x0c5a0039; the reply is the state in
+            // use). Our radio alone decides the width; the air unit's
+            // follows its requests.
+            uint8_t bwa_reply[1] = {0};
+            if (bw_auto || live) {
+                const uint8_t bwa = bw_auto ? 1 : 0;
+                rc_bwa = arlink_request(0x0c5a0039, &bwa, 1, bwa_reply, sizeof bwa_reply, &got, 500);
+            }
             auto rc = [](int r) { return r == 1 ? std::string("not sent") : std::to_string(r); };
             static const char* const kProfile[] = { "low latency", "balanced", "quality" };
-            if (rc_bw != 1 || rc_mcs != 1 || rc_st != 1 || rc_lp != 1)
-            printf("ar8030: caps: %s (SET 22 -> %s), MCS %s (-> %s), steady latency %s (-> %s), link profile %s (-> %s, %u of %u in use)\n",
+            if (rc_bw != 1 || rc_mcs != 1 || rc_st != 1 || rc_lp != 1 || rc_bwa != 1)
+            printf("ar8030: caps: %s (SET 22 -> %s), MCS %s (-> %s), steady latency %s (-> %s), link profile %s (-> %s, %u of %u in use), auto bandwidth %s (-> %s, in use %u)\n",
                    mhz ? ("up to " + std::to_string(mhz) + " MHz").c_str() : "AUTO", rc(rc_bw).c_str(),
                    max_mcs < 0 ? "AUTO" : std::to_string(max_mcs).c_str(), rc(rc_mcs).c_str(),
                    steady ? "on" : "off", rc(rc_st).c_str(), kProfile[link_profile.load() % 3], rc(rc_lp).c_str(),
-                   (unsigned)lp_reply[0], (unsigned)lp_reply[1]);
+                   (unsigned)lp_reply[0], (unsigned)lp_reply[1],
+                   bw_auto ? "AUTO" : "off", rc(rc_bwa).c_str(), (unsigned)bwa_reply[0]);
             auto taken = [](int r) { return r == 0 || r == 1 || r == -95; };
             // Taken as of req: a change made meanwhile is still due (the count
             // moved on), and the menu's bit goes only if none came.
             // A config without profiles has one: index 1 is refused (-22),
             // and the radio runs on that one - taken, as an old radio's -95.
-            if (taken(rc_bw) && taken(rc_mcs) && taken(rc_st) && (taken(rc_lp) || rc_lp == -22)) {
+            if (taken(rc_bw) && taken(rc_mcs) && taken(rc_st) && taken(rc_bwa) && (taken(rc_lp) || rc_lp == -22)) {
                 caps_sent_ = req >> 1;
                 unsigned r = req;
                 caps_req_.compare_exchange_strong(r, req & ~1u);
