@@ -20,7 +20,7 @@ struct Camera : Fake<air::Camera,air::CameraState> {
     Ticket set(air::CameraField f,int v) override { field=f; return request(v); }
     Ticket set_mode(int v) override { return request(v); }
 };
-struct Encoder : Fake<air::Encoder,air::EncoderState> { Ticket set_max_bitrate(int v) override { return request(v); } Ticket set_max_exposure(int v) override { return request(v); } Ticket set_antiflicker(int v) override { return request(v); } Ticket set_strips(int v) override { return request(v); } Ticket set_early_strip_frac(int v) override { return request(v); } };
+struct Encoder : Fake<air::Encoder,air::EncoderState> { Ticket set_max_bitrate(int v) override { return request(v); } Ticket set_max_exposure(int v) override { return request(v); } Ticket set_antiflicker(int v) override { return request(v); } Ticket set_strips(int v) override { return request(v); } Ticket set_early_strip_frac(int v) override { return request(v); } Ticket set_ring_cap(int v) override { return request(v); } };
 struct Air : Fake<air::Radio,air::RadioState> { bool take_resend(air::Resend&) override {return false;} uint64_t resends_dropped() const override {return 0;} Ticket set_tx_power(int v) override { return request(v); } };
 struct Unit : Fake<air::Unit,air::UnitState> {
     Ticket set_standby(bool v) override { return request(v); }
@@ -159,6 +159,22 @@ int main() {
                   "Early Strip follows Strips and shows the fraction");
             controls.apply("Early Strip",750,now);
             check(encoder.calls==1 && encoder.last==750,"Early Strip asks the encoder for the fraction in per mille");
+            // Ring Cap: listed only where the air unit takes it live (its
+            // info's ringcap=1), after Early Strip, the cap by value.
+            check(!state.controls.count("Ring Cap"),"Ring Cap not listed without ringcap=1");
+            unit.value.ring_cap=true; encoder.value.ring_cap_ms=8;
+            ++unit.revision; ++encoder.revision; controls.update(state,now);
+            const auto& cap=state.controls.at("Ring Cap");
+            check(cap.enabled && cap.choices.size()==3 && cap.choices[0].label=="OFF" && cap.choices[1].value==8 && cap.choices[2].value==4,
+                  "Ring Cap offers OFF/8 ms/4 ms where the air unit takes it");
+            const auto rows_cap=model.rows(now);
+            check(rows_cap[3].id=="Early Strip" && rows_cap[4].id=="Ring Cap" && rows_cap[4].value=="8 ms" && rows_cap[5].id=="Max Exposure" && rows_cap[4].editable,
+                  "Ring Cap follows Early Strip and shows the cap");
+            encoder.calls=0;
+            controls.apply("Ring Cap",4,now);
+            check(encoder.calls==1 && encoder.last==4,"Ring Cap asks the encoder for the cap in ms");
+            encoder.calls=0; unit.value.ring_cap=false; ++unit.revision; controls.update(state,now);
+            check(!state.controls.count("Ring Cap"),"Ring Cap goes when ringcap does");
             encoder.calls=0; unit.value.early_frac=false; ++unit.revision; controls.update(state,now);
             check(!state.controls.count("Early Strip"),"Early Strip goes when earlyfrac does");
             unit.value.features=0; ++unit.revision; controls.update(state,now);

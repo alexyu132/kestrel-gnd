@@ -103,6 +103,10 @@ enum Cmd : uint8_t {
                                   // strip of a picture leaves the encoder just before a TDD video
                                   // slot opens - kestrel-air that says tddphase=1 in its info.
                                   // 0x48 is the next free command (0x40..0x47 are taken).
+    CMD_KA_RING_CAP       = 0x49,  // u32 ms: the age cap on the air unit's packet ring (0: off,
+                                  // else 8 or 4) - kestrel-air that says ringcap=1 in its info;
+                                  // live, no channel recreate. 0x49 is the next free command
+                                  // (0x40..0x48 are taken).
 };
 
 // The FPV-channel (ch0) video modes this camera accepts, taken from the mode

@@ -229,6 +229,7 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
         // Asked of an air unit that has them (the P1's); and its exposure cap.
         o.link.strips=settings.get(radio::setting::ar8030_strips);
         o.link.early_strip_frac=settings.get(radio::setting::ar8030_early_strip_frac);
+        o.link.ring_cap_ms=settings.get(radio::setting::ar8030_ring_cap_ms);
         o.link.tdd_phase=settings.get(display::setting::tdd_phase) != 0 ? 1 : 0;
         o.link.max_exp_us=settings.get(radio::setting::ar8030_max_exp_us);
         o.link.antiflicker_hz=settings.get(radio::setting::ar8030_antiflicker_hz);

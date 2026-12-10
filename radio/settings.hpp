@@ -33,6 +33,12 @@ inline constexpr Setting<int> ar8030_strips{"ar8030_strips", 2};
 // bench only - below 57.5% the encoder can catch the camera mid-strip and
 // read rows not written yet, a torn picture.
 inline constexpr Setting<int> ar8030_early_strip_frac{"ar8030_early_strip_frac", 650};
+// VIDEO > Ring Cap: the age bound on the air unit's packet ring, ms (0: OFF,
+// the default: today's depth-only bound; else 8 or 4). Past the cap the air
+// unit pauses its encoder's input until the ring drains and drops a picture
+// whose head slice is over 25 ms old whole: repeats instead of queued
+// latency. Sent once its info says ringcap=1.
+inline constexpr Setting<int> ar8030_ring_cap_ms{"ar8030_ring_cap_ms", 0};
 inline constexpr Setting<int> ar8030_max_bw_mhz{"ar8030_max_bw_mhz", 40};
 inline constexpr Setting<int> ar8030_max_mcs{"ar8030_max_mcs", -1};
 inline constexpr Setting<int> ar8030_steady{"ar8030_steady", 0};

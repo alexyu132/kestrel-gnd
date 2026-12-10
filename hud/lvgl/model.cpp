@@ -160,6 +160,13 @@ std::vector<MenuRow> Model::rows(uint64_t now) const {
                 "rows: sooner is less latency, too soon and the encoder reads rows the camera has not "
                 "written yet (a torn picture). 65% is today's behaviour; 55-60% is bench only. Takes "
                 "effect at the next picture. Needs VIDEO > Strips at 2 or more."));
+        if (backend.controls.count("Ring Cap"))
+            result.insert(result.begin() + at++, unavailable("Ring Cap", "Ring Cap",
+                "Bound how long encoded video may queue on the air unit before it is sent. "
+                "Past the cap the encoder pauses and pictures repeat instead of arriving late; "
+                "a picture queued over 25 ms is dropped whole. OFF is today's behaviour. "
+                "8 ms first: 4 ms can pause on normal radio jitter and cost frame rate. "
+                "Check the air unit's 5 s log ring lines for the queue it bounds."));
         if (backend.controls.count("Max Exposure"))
             result.insert(result.begin() + at++, unavailable("Max Exposure", "Max Exposure",
                 "Longest exposure the camera's auto exposure may use. Shorter: less motion blur and a "

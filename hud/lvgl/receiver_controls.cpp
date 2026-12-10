@@ -119,6 +119,9 @@ void ReceiverControls::update(BackendState& state, uint64_t now) {
     // Early Strip: only where the air unit takes it live (its info's earlyfrac=1).
     if(linked && u.early_frac)
         choice("Early Strip",e.early_strip_frac,true,true,table(air::kArEarlyFracVals,air::kArEarlyFracLabels,air::kArEarlyFracCount));
+    // Ring Cap: only where the air unit takes it live (its info's ringcap=1).
+    if(linked && u.ring_cap)
+        choice("Ring Cap",e.ring_cap_ms,true,true,table(air::kArRingCapVals,air::kArRingCapLabels,air::kArRingCapCount));
     // Max Exposure: only where the air unit takes it live (its info's maxexp=1).
     if(linked && (u.features & air::kFeatMaxExp))
         choice("Max Exposure",e.max_exp_us,true,true,table(air::kArMaxExpVals,air::kArMaxExpLabels,air::kArMaxExpCount));
@@ -183,6 +186,7 @@ std::string ReceiverControls::apply(const std::string& id,int value,uint64_t now
     if(id=="Max Bitrate") encoder_.set_max_bitrate(value);
     else if(id=="Strips") encoder_.set_strips(value);
     else if(id=="Early Strip") encoder_.set_early_strip_frac(value);
+    else if(id=="Ring Cap") encoder_.set_ring_cap(value);
     else if(id=="Max Exposure") encoder_.set_max_exposure(value);
     else if(id=="Anti-Flicker") encoder_.set_antiflicker(value);
     else if(id=="Video Mode") camera_.set_mode(value);

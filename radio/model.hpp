@@ -64,6 +64,7 @@ public:
     Ticket set_antiflicker(int hz) override;
     Ticket set_strips(int n) override;
     Ticket set_early_strip_frac(int frac) override;
+    Ticket set_ring_cap(int ms) override;
 };
 
 class AirRadioPart final : public detail::Held<air::Radio> {

@@ -100,7 +100,13 @@ enum CamField { CAM_EV = 1, CAM_SAT, CAM_CONTRAST, CAM_SHARPNESS,
                 // 0x46 - a kestrel-air that says earlyfrac=1. Sent when
                 // asked (VIDEO > Early Strip) and when its info first says
                 // it takes it; a change recreates the encoder channel.
-                CAM_EARLY_STRIP_FRAC };
+                CAM_EARLY_STRIP_FRAC,
+                // Ours: the age cap on the air unit's packet ring, ms
+                // (0: off, else 8 or 4), sky cmd 0x49 - a kestrel-air that
+                // says ringcap=1. Sent when asked (VIDEO > Ring Cap) and
+                // when its info first says it takes it; live on the air
+                // unit, no channel recreate.
+                CAM_RING_CAP };
 
 // RF controls on our own radio: rf_control(field, value).
 enum RfField { RF_TX_POWER = 1, RF_MCS, RF_LNA, RF_BW, RF_CHAN, RF_HOP,
@@ -121,6 +127,7 @@ struct State {
     int antiflicker_hz = 0;        // Anti-Flicker: 50 or 60 Hz mains (0: off)
     int strips = 1;                // strips asked of the air unit (1: whole pictures)
     int early_strip_frac = 650;    // per mille (0: off, else 550..850)
+    int ring_cap_ms = 0;           // the packet ring's age cap, ms (0: off, else 8 or 4)
     int max_bw_mhz = 0;
     int steady = 0;
     bool chan_auto = false;        // channel adaptation on
@@ -136,7 +143,7 @@ struct State {
 inline bool operator==(const State& a, const State& b) {
     return a.radio_fw == b.radio_fw && a.link_profile == b.link_profile && a.tx_power_mw == b.tx_power_mw &&
            a.tx_power_want_mw == b.tx_power_want_mw && a.max_mcs == b.max_mcs &&
-           a.frame_mode == b.frame_mode && a.max_kbps == b.max_kbps && a.max_exp_us == b.max_exp_us && a.antiflicker_hz == b.antiflicker_hz && a.strips == b.strips && a.early_strip_frac == b.early_strip_frac && a.max_bw_mhz == b.max_bw_mhz &&
+           a.frame_mode == b.frame_mode && a.max_kbps == b.max_kbps && a.max_exp_us == b.max_exp_us && a.antiflicker_hz == b.antiflicker_hz && a.strips == b.strips && a.early_strip_frac == b.early_strip_frac && a.ring_cap_ms == b.ring_cap_ms && a.max_bw_mhz == b.max_bw_mhz &&
            a.steady == b.steady && a.chan_auto == b.chan_auto && a.chan_hop == b.chan_hop &&
            a.bind_state == b.bind_state && a.bind_secs_left == b.bind_secs_left && a.bind_peer == b.bind_peer &&
            a.commands_taken == b.commands_taken && a.resend_known == b.resend_known;
@@ -156,6 +163,7 @@ struct MaxExposure { int us; };        // 0: no cap
 struct AntiFlicker { int hz; };        // 50 or 60 Hz mains, 0: off
 struct Strips { int n; };              // 1: whole pictures, 2-4 strips
 struct EarlyStripFrac { int frac; };    // per mille (0: off, else 550..850)
+struct RingCap { int ms; };             // the ring's age cap, ms (0: off, else 8 or 4)
 struct MaxBandwidth { int mhz; };      // 0: no cap
 struct Firmware { int firmware; };
 struct LinkProfile { int profile; };   // 0 low latency, 1 balanced, 2 quality
@@ -172,7 +180,8 @@ using Command = std::variant<cmd::AirLogs, cmd::CameraSetting, cmd::RfControl,
                              cmd::MaxBitrate, cmd::MaxBandwidth, cmd::Firmware, cmd::FrameMode,
                              cmd::MaxMcs, cmd::Steady, cmd::ChannelHop, cmd::VideoMode, cmd::Bind,
                              cmd::RegionChanged, cmd::ScanScreen, cmd::MaxExposure, cmd::Strips,
-                             cmd::LinkProfile, cmd::AntiFlicker, cmd::EarlyStripFrac>;
+                             cmd::LinkProfile, cmd::AntiFlicker, cmd::EarlyStripFrac,
+                             cmd::RingCap>;
 
 // A command as the radio's queue holds it: numbered in the order it was
 // asked (from 1; 0 is no command).
@@ -209,6 +218,9 @@ inline void normalize(Command& c) {
         // 0 is off, else 550..850 per mille.
         const int f = a->frac;
         a->frac = f <= 0 ? 0 : f < 550 ? 550 : f > 850 ? 850 : f;
+    } else if (auto* a = std::get_if<cmd::RingCap>(&c)) {
+        // The menu's three values only: OFF, 8 ms, 4 ms.
+        a->ms = a->ms <= 0 ? 0 : a->ms < 6 ? 4 : 8;
     }
 }
 

@@ -14,6 +14,7 @@ struct EncoderState {
     int antiflicker_hz = 0;        // 50 or 60 Hz mains (0: off)
     int strips = 1;                // pictures in strips (1: whole pictures)
     int early_strip_frac = 650;    // per mille (0: off, else 550..850)
+    int ring_cap_ms = 0;           // the packet ring's age cap, ms (0: off, else 8 or 4)
     uint32_t taken = 0;            // the last change carried out (Ticket::seq)
 };
 
@@ -67,6 +68,13 @@ static const int kArStripsCount = 4;
 static const int kArEarlyFracVals[]     = { 0, 550, 600, 650, 700, 750, 800, 850 };
 static const char* kArEarlyFracLabels[] = { "OFF", "55%", "60%", "65%", "70%", "75%", "80%", "85%" };
 static const int kArEarlyFracCount = 8;
+// Ring Cap: the age bound on the air unit's packet ring (ar8030_ring_cap_ms;
+// OFF: today's depth-only bound, some four pictures). 8 ms first: 4 ms can
+// pause on normal TDD jitter and cost frame rate. A kestrel-air that says
+// ringcap=1 in its info takes it live.
+static const int kArRingCapVals[]     = { 0, 8, 4 };
+static const char* kArRingCapLabels[] = { "OFF", "8 ms", "4 ms" };
+static const int kArRingCapCount = 3;
 // The air unit's feature bit (air::UnitState::features) saying both ends can:
 // its kestrel-air sends strips and this goggle joins them (= the radio's
 // Ar8030Link::kAirFeatStrips).
@@ -88,6 +96,7 @@ public:
     virtual Ticket set_antiflicker(int hz) = 0;     // VIDEO > Anti-Flicker (one that says antiflicker=1)
     virtual Ticket set_strips(int n) = 0;           // VIDEO > Strips (one that says strips=N/M, M > 1)
     virtual Ticket set_early_strip_frac(int frac) = 0;  // VIDEO > Early Strip (one that says earlyfrac=1)
+    virtual Ticket set_ring_cap(int ms) = 0;            // VIDEO > Ring Cap (one that says ringcap=1)
 };
 
 }  // namespace air

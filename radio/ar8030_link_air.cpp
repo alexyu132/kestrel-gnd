@@ -793,6 +793,7 @@ void Ar8030Link::apply_pending_settings() {
             case CAM_EARLY_STRIP_FRAC: cmd = sky::CMD_KA_EARLY_STRIP_FRAC; name = "early strip frac per mille"; break;
             case CAM_GENLOCK:   cmd = sky::CMD_KA_GENLOCK;     name = "genlock phase error us"; break;
             case CAM_TDD_PHASE: cmd = sky::CMD_KA_TDD_PHASE;  name = "tdd phase on/off"; break;
+            case CAM_RING_CAP:  cmd = sky::CMD_KA_RING_CAP;   name = "ring cap ms"; break;
             case CAM_WORK_LIST: cmd = sky::CMD_SET_WORK_CHAN_LIST; name = "work channels"; break;
             case CAM_HOP_ON:    cmd = sky::CMD_SET_BB_FREQ;    name = "own hopping on, from kHz"; break;
             case CAM_HOP_OFF:   cmd = sky::CMD_SET_BB_FREQ;    name = "own hopping off, at kHz"; break;
@@ -838,6 +839,14 @@ void Ar8030Link::apply_pending_settings() {
         // says it takes it. One byte, with those below (the air reads its
         // first byte as on/off).
         if (item.first == CAM_TDD_PHASE && !air_takes_tdd_phase_) {
+            printf("ar8030: %s = %d kept for an air unit that takes it\n", name, item.second);
+            continue;
+        }
+        // Ring Cap likewise (ringcap=1): only to an air unit whose info
+        // says it takes it. The value is ms, sent as the default u32
+        // payload below (the air reads it signed, LE); 0 is off, so a
+        // saved OFF reaching it is today's behaviour stated, not a change.
+        if (item.first == CAM_RING_CAP && !air_takes_ring_cap_) {
             printf("ar8030: %s = %d kept for an air unit that takes it\n", name, item.second);
             continue;
         }
@@ -1080,6 +1089,20 @@ void Ar8030Link::note_air_info(const uint8_t *pl, size_t n) {
             if (ef) request_setting(CAM_EARLY_STRIP_FRAC, early_strip_frac.load());
         }
     }
+    // Ring Cap (ringcap=1): likewise a bool of its own. The saved value
+    // (OFF by default) is sent when its info first says it takes it, so a
+    // relink restores it without the menu being touched; the menu row is
+    // gated on it (UnitState.ring_cap).
+    {
+        bool rc = false;
+        for (const auto &e : kv)
+            if (e.first == "ringcap" && e.second == "1") rc = true;
+        if (rc != air_takes_ring_cap_) {
+            air_takes_ring_cap_ = rc;
+            model_.update_unit([&](air::UnitState &a) { a.ring_cap = rc; });
+            if (rc) request_setting(CAM_RING_CAP, ring_cap_ms.load());
+        }
+    }
     // The camera settings it applies, where it lists them (cam_ctrl=: the P1
     // fewer than all, the Lites all with Lock current; cam= from an older
     // kestrel-air): the VIDEO tab greys the rest.
@@ -1110,6 +1133,7 @@ void Ar8030Link::note_air_info(const uint8_t *pl, size_t n) {
                 if (air_takes_early_frac_) request_setting(CAM_EARLY_STRIP_FRAC, early_strip_frac.load());
                 if (air_info_feat_ & kAirFeatAntiFlicker) request_setting(CAM_ANTIFLICKER, antiflicker_hz.load());
                 if (air_takes_tdd_phase_) request_setting(CAM_TDD_PHASE, tdd_phase.load());
+                if (air_takes_ring_cap_) request_setting(CAM_RING_CAP, ring_cap_ms.load());
             }
             air_run_ = it->second;
         } else { ++it; continue; }

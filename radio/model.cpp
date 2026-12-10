@@ -51,6 +51,10 @@ Ticket EncoderPart::set_early_strip_frac(int frac) {
     const CommandMsg m = m_.post(cmd::EarlyStripFrac{frac});
     return ticket(m, std::get<cmd::EarlyStripFrac>(m.c).frac);
 }
+Ticket EncoderPart::set_ring_cap(int ms) {
+    const CommandMsg m = m_.post(cmd::RingCap{ms});
+    return ticket(m, std::get<cmd::RingCap>(m.c).ms);
+}
 
 Ticket AirRadioPart::set_tx_power(int mw) { return ticket(m_.post(cmd::RfControl{RF_TX_POWER, mw, -1}), mw); }
 
@@ -129,6 +133,8 @@ void Model::save(Settings& s, const Command& c) {
         s.set(setting::ar8030_strips, a->n);               // asked while its info says otherwise
     } else if (const auto* a = std::get_if<cmd::EarlyStripFrac>(&c)) {
         s.set(setting::ar8030_early_strip_frac, a->frac);  // sent when its info says earlyfrac=1
+    } else if (const auto* a = std::get_if<cmd::RingCap>(&c)) {
+        s.set(setting::ar8030_ring_cap_ms, a->ms);         // sent when its info says ringcap=1
     } else if (const auto* a = std::get_if<cmd::MaxBandwidth>(&c)) {
         s.set(setting::ar8030_max_bw_mhz, a->mhz);         // and to a kestrel-air that takes it
     } else if (const auto* a = std::get_if<cmd::Firmware>(&c)) {
@@ -219,6 +225,7 @@ void Model::held(const State& h) {
     encoder_s_.antiflicker_hz = h.antiflicker_hz;
     encoder_s_.strips = h.strips;
     encoder_s_.early_strip_frac = h.early_strip_frac;
+    encoder_s_.ring_cap_ms = h.ring_cap_ms;
     encoder_s_.taken = h.commands_taken;
     encoder_.publish(encoder_s_);
 }
