@@ -164,6 +164,27 @@ int main() {
         CHECK(one_way, "wrap latch: trim escapes one way across the wrap (%.2f)", prev);
     }
 
+    // Estimator robustness: ms-noise medians and ready-event steps
+    // must not swing the camera-rate estimate to +-1000 ppm (the
+    // 2026-12-10 flight: phase rotating, replaced frames, stutter
+    // with Beam Racing OFF too).
+    {
+        display::ClockLock k4(100);
+        double max_base = 0;
+        for (int s = 0; s < 120; ++s) {
+            // Median slack alternating +-5 ms (span 11 ms, p01 ~0),
+            // with a 9 ms ready-event step every 27 s (degraded trip).
+            double slack = 7000 + (s % 2 ? 5000 : -5000) + ((s / 27) % 2 ? 9000 : 0);
+            slack = std::fmod(slack, 16667.0);
+            if (slack < 0) slack += 16667;
+            k4.update(s, slack, 16667);
+            max_base = std::max(max_base, std::fabs(k4.base_ppm()));
+        }
+        CHECK(max_base <= 700, "estimate clamped to crystal range (%.0f ppm)", max_base);
+        CHECK(std::fabs(k4.base_ppm() - 100) < 350,
+              "estimate does not diverge under noise/steps (%.0f ppm)", k4.base_ppm());
+    }
+
     if (failures) std::printf("%d failure(s)\n", failures);
     else std::printf("clock_lock: all checks passed\n");
     return failures ? 1 : 0;

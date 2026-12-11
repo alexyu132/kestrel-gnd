@@ -140,6 +140,12 @@ class ClockLock {
             while (d > refresh_us / 2) d -= refresh_us;
             while (d < -refresh_us / 2) d += refresh_us;
             phase_ += d;
+            // A ready-event step (degraded trip/restore switches the
+            // event the slack is of; racing on/off likewise) steps
+            // the median by ms in one second - no crystal does that.
+            // Clear the fit window so the step cannot read as a
+            // ~1000 ppm slope; base_ itself is kept.
+            if (std::fabs(d) > 4000) history_.clear();
         } else {
             phase_ = slack_us;
             integral_ = 0;
@@ -153,8 +159,25 @@ class ClockLock {
         history_.push_back({t, phase_ - integral_});
         while (!history_.empty() && t - history_.front().t > c_.window_s) history_.pop_front();
         if (history_.size() >= c_.min_samples) {
-            const double slope = fit_slope();
-            base_ = clamp_trim(estimated_ ? base_ + 0.05 * (-slope - base_) : -slope);
+            // Estimator robustness (2026-12-10 flight: camera ppm
+            // wandering +-1000-1500, phase rotating, replaced frames
+            // even with Beam Racing OFF): a 5 s fit over ms-noise
+            // medians has ~1000 ppm slope noise, ready-event steps
+            // (degraded trip/restore, racing on/off) step the phase,
+            // and the first fit was taken raw. A real camera/panel
+            // rate offset is a crystal offset - hundreds of ppm, not
+            // thousands - so: clamp the fit to +-700 ppm, blend the
+            // first fit from the current trim instead of taking it
+            // raw, and rate-limit base_ movement to 25 ppm/s so one
+            // noisy window cannot swing the estimate. The drift term
+            // still corrects phase at up to max_drift on top.
+            const double fit = std::clamp(-fit_slope(), -700.0, 700.0);
+            if (!estimated_) {
+                base_ = trim_ + std::clamp(0.25 * (fit - trim_), -100.0, 100.0);
+            } else {
+                base_ += std::clamp(0.05 * (fit - base_), -25.0, 25.0);
+            }
+            base_ = std::clamp(base_, -700.0, 700.0);
             estimated_ = true;
         }
         // Toward the target without crossing the deadline: the error is taken
@@ -254,7 +277,7 @@ class ClockLock {
     // estimates refine it.
     void expect_rate(double ppm) {
         reset();
-        base_ = clamp_trim(ppm);
+        base_ = std::clamp(ppm, -700.0, 700.0);
         estimated_ = true;
     }
     // Seconds of pictures since the last reset or set_rate. The first
