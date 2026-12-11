@@ -98,6 +98,7 @@ class Ar8030Link : public radio::Link, private radio::VideoOut::Source {
         size_t peer_idx_ = 0;
         bool session_peer_ = false;
         uint64_t peer_try_ms_ = 0;   // when the current one was set without a link since (0: linked)
+        size_t peer_step_ = 0;       // the search's step since the link went (radio::search_peer)
         const radio::Peer* peer() const { return peers_.empty() ? nullptr : &peers_[peer_idx_ % peers_.size()]; }
         void remember_peer(const uint8_t mac[4]);   // to the front, saved
         void try_next_peer(uint64_t now, int link_state);

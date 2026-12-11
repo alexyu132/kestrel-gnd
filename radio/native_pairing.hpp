@@ -27,6 +27,21 @@ inline std::optional<Peer> parse_peer(const char* text) {
     Peer p{uint8_t(a),uint8_t(b),uint8_t(c),uint8_t(d)};
     return valid_peer(p) ? std::optional<Peer>(p) : std::nullopt;
 }
+// The search for a paired unit with no link, one at a time (the radio looks
+// for one AP at a time). The one last linked, first in the list, goes first
+// and for long enough to boot: an Ascent Lite+ takes about 13 s from power to
+// its radio, and 8 s for it alone made it miss its turn and wait while the
+// others had theirs (33 s with four paired). Then it comes back every other
+// turn, the others in order between: a unit that returns waits at most one
+// other's turn.
+inline constexpr uint64_t kSearchFirstMs = 20000, kSearchTryMs = 8000;
+// Which of n to look for on the search's step (0 from the link's loss).
+inline size_t search_peer(size_t step, size_t n) {
+    if (n < 2 || step % 2 == 0) return 0;
+    return 1 + (step / 2) % (n - 1);
+}
+// How long the step's unit is looked for.
+inline uint64_t search_window_ms(size_t step) { return step == 0 ? kSearchFirstMs : kSearchTryMs; }
 // p first, then the others in their order, at most kMaxPeers.
 inline Peers with_first(const Peers& list, const Peer& p) {
     Peers out{p};

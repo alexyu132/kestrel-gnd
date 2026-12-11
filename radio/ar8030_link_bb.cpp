@@ -712,8 +712,11 @@ bool Ar8030Link::connect_bb() {
     if (standby_mode >= 0) request_setting(CAM_STANDBY, standby_mode);
 
     // Power was applied to our own radio in configure_link(), before the
-    // control socket existed - push it to the air unit now that it does.
-    request_setting(CAM_PWR, sky_pwr_mw(kArPwrLevels[ar_pwr_index(tx_power_mw)]));
+    // control socket existed - push it to the air unit now that it does, if
+    // linked (else the handshake at link-up carries it: held, it could reach
+    // another unit).
+    if (link_state_.load() == 2)
+        request_setting(CAM_PWR, sky_pwr_mw(kArPwrLevels[ar_pwr_index(tx_power_mw)]));
     link_reported = false;
     start_stats();
     return true;

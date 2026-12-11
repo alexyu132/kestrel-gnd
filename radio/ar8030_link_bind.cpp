@@ -2,6 +2,7 @@
 // (its key for its own settings).
 #include "radio/ar8030_link_detail.hpp"
 #include "radio/native_pairing.hpp"
+#include <algorithm>
 
 #include <fcntl.h>
 
@@ -156,6 +157,7 @@ void Ar8030Link::bind_finish(bool ok, const uint8_t peer[4], bool cancelled) {
     // again); a link lost at the window's start was "12 s ago" and reopened
     // the socket right after the bind.
     peer_try_ms_ = bind_done_ms_;
+    peer_step_ = 0;
     if (link_lost_ms_) link_lost_ms_ = bind_done_ms_;
 
     if (cancelled) {
@@ -441,19 +443,28 @@ void Ar8030Link::remember_peer(const uint8_t mac[4]) {
 }
 
 // The radio looks for one AP at a time. With more than one unit paired and
-// none linked, the next is tried after kTryMs: a unit that is on links within
-// a few seconds of being named (a lost link came back in 2.7-9.2 s, a reopen
-// in ~3 s), and the one that links goes to the front (identify_peer()).
+// none linked, they are looked for in radio::search_peer()'s order: a unit
+// that is on links within a few seconds of being named (a lost link came back
+// in 2.7-9.2 s, a reopen in ~3 s), and the one that links goes to the front
+// (identify_peer()).
 void Ar8030Link::try_next_peer(uint64_t now, int link_state) {
-    static constexpr uint64_t kTryMs = 8000;
     bb_dev_handle_t *dev = (bb_dev_handle_t *)bb_dev;
     if (!native_sdio_ || session_peer_ || peers_.size() < 2 || !dev || link_state == 2 || bind_busy()) return;
-    if (!peer_try_ms_) { peer_try_ms_ = now; return; }
-    if (now - peer_try_ms_ < kTryMs) return;
+    if (!peer_try_ms_) { peer_try_ms_ = now; peer_step_ = 0; return; }
+    const uint64_t window = radio::search_window_ms(peer_step_);
+    if (now - peer_try_ms_ < window) return;
     peer_try_ms_ = now;
     const radio::Peer from = *peer();
-    peer_idx_ = (peer_idx_ + 1) % peers_.size();
+    peer_idx_ = radio::search_peer(++peer_step_, peers_.size());
     const radio::Peer& to = *peer();
+    // A power still parked for the last unit is not this one's.
+    auto not_power = [](const std::pair<int,int>& s) { return s.first != CAM_PWR; };
+    {
+        std::lock_guard<std::mutex> lk(pending_mtx);
+        pending_settings.erase(std::stable_partition(pending_settings.begin(), pending_settings.end(), not_power),
+                               pending_settings.end());
+    }
+    settings_q_.erase(std::stable_partition(settings_q_.begin(), settings_q_.end(), not_power), settings_q_.end());
     set_sky_key_from_mac(to.data());
     load_sky_link();
     apply_tx_power(tx_power_mw);
@@ -461,7 +472,7 @@ void Ar8030Link::try_next_peer(uint64_t now, int link_state) {
     memset(&ap, 0, sizeof(ap));
     memcpy(ap.mac.addr, to.data(), BB_MAC_LEN);
     printf("ar8030: no link with %02X:%02X:%02X:%02X in %llu s - looking for %02X:%02X:%02X:%02X: BB_SET_AP_MAC -> %d\n",
-           from[0], from[1], from[2], from[3], (unsigned long long)(kTryMs / 1000), to[0], to[1], to[2], to[3],
+           from[0], from[1], from[2], from[3], (unsigned long long)(window / 1000), to[0], to[1], to[2], to[3],
            ar_ioctl(dev, BB_SET_AP_MAC, &ap, NULL));
 }
 

@@ -2,6 +2,7 @@
 // rules), TX power, bandwidth and frame, ranging, the 20/40 MHz switch, the
 // resends.
 #include "radio/ar8030_link_detail.hpp"
+#include "radio/ar8030_policy.hpp"
 
 using namespace radio;
 
@@ -9,10 +10,7 @@ using namespace radio;
 bool Ar8030Link::region_usable(int mhz) {
     const int cc = zones::selected_country();
     if (cc < 0) return false;
-    const int max_bw = max_bw_mhz.load();
-    const int cap = max_bw == 0 || max_bw >= 40 ? 40 : max_bw;
-    const int bw = std::min(cap, std::max(20, link_bw_mhz.load()));
-    return zones::usable(cc, mhz, bw, zones::licensed());
+    return zones::usable(cc, mhz, radio::region_bw_mhz(max_bw_mhz.load()), zones::licensed());
 }
 
 // Flight-controller MSP passthrough. Stock never reads this off a BB socket -
@@ -211,9 +209,11 @@ void Ar8030Link::apply_tx_power(int mw) {
     tx_power_auto = want.automode;
     if (rc_pwr == 0) rf_caps |= gnd::RF_CAP_POWER;
 
-    // Mirror it to the air unit. Guarded because configure_link() calls this
-    // before the control socket exists; the post-handshake call covers startup.
-    if (ctrl_sockfd >= 0) request_setting(CAM_PWR, sky_pwr_mw(want));
+    // Mirror it to the air unit, only over a link: held without one, the
+    // power of each unit looked for in turn reached the next unit to link
+    // (an Ascent asked 25 mW three times, another unit's, before its own).
+    // The handshake at link-up carries the power of the unit then.
+    if (ctrl_sockfd >= 0 && link_state_.load() == 2) request_setting(CAM_PWR, sky_pwr_mw(want));
 }
 
 void Ar8030Link::apply_bandwidth() {

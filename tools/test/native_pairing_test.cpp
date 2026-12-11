@@ -19,6 +19,15 @@ int main() {
     check((radio::load_native_peers(path)==radio::Peers{first,second}));
     for (uint8_t i=1;i<=10;i++) check(radio::save_native_peer(path,radio::Peer{0x10,0,0,i}));
     check(radio::load_native_peers(path).size()==radio::kMaxPeers);
+    // The search: the last linked first and every other turn, the others between.
+    {
+        std::vector<size_t> four, two, one;
+        for (size_t s=0;s<9;s++) { four.push_back(radio::search_peer(s,4)); two.push_back(radio::search_peer(s,2)); one.push_back(radio::search_peer(s,1)); }
+        check((four==std::vector<size_t>{0,1,0,2,0,3,0,1,0}));
+        check((two==std::vector<size_t>{0,1,0,1,0,1,0,1,0}));
+        check((one==std::vector<size_t>(9,0)));
+        check(radio::search_window_ms(0)==20000 && radio::search_window_ms(1)==8000 && radio::search_window_ms(2)==8000);
+    }
     check(radio::load_native_peer(path)==(radio::Peer{0x10,0,0,10}));
     { FILE* f=fopen(path.c_str(),"w"); check(f); fputs("E5:D1:C7:8E\nnot a mac\nE6:A4:73:9A\nE5:D1:C7:8E\n",f); fclose(f); }
     check((radio::load_native_peers(path)==radio::Peers{{0xE5,0xD1,0xC7,0x8E},{0xE6,0xA4,0x73,0x9A}}));

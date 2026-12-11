@@ -48,5 +48,8 @@ int main() {
     automatic.set(radio::setting::ar8030_chan_mhz, 100);
     ar8030_load_policy(cfg, automatic);
     if (cfg.max_bw_mhz != 40 || cfg.max_mcs != -1 || cfg.chan_fixed_mhz != 0) return 4;
-    std::puts("Persisted radio policy restored and validated");
+    // Channels are judged against the band at 20 MHz, or a narrower cap.
+    if (radio::region_bw_mhz(0) != 20 || radio::region_bw_mhz(40) != 20 || radio::region_bw_mhz(20) != 20 ||
+        radio::region_bw_mhz(10) != 10 || radio::region_bw_mhz(5) != 5) return 5;
+    std::puts("Persisted radio policy restored and validated, channels judged at 20 MHz");
 }

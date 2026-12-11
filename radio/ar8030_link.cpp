@@ -396,6 +396,7 @@ void Ar8030Link::run() {
                     if (last_link_state == 2 && ls != 2 && !retune_down_ms_ && !lost_reopened_) link_lost_ms_ = tl;
                     if (ls == 2) { link_lost_ms_ = 0; lost_reopened_ = false; }
                     peer_try_ms_ = ls == 2 ? 0 : (peer_try_ms_ ? peer_try_ms_ : tl);
+                    if (ls == 2) peer_step_ = 0;
                     if (last_link_state == 2 && ls != 2 && !retune_down_ms_) search_after_loss();
                     if (retune) {
                         drop_pictures();
