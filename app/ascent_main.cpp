@@ -235,7 +235,7 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
         o.link.early_strip_frac=settings.get(radio::setting::ar8030_early_strip_frac);
         o.link.ring_cap_ms=settings.get(radio::setting::ar8030_ring_cap_ms);
         o.link.race_mode=settings.get(radio::setting::ar8030_race_mode);
-        o.link.tdd_phase=settings.get(display::setting::tdd_phase) != 0 ? 1 : 0;
+        o.link.tdd_phase=0;  // TDD Phase retired (run 25): stored value ignored
         o.link.max_exp_us=settings.get(radio::setting::ar8030_max_exp_us);
         o.link.antiflicker_hz=settings.get(radio::setting::ar8030_antiflicker_hz);
         o.link.tx_power_mw=o.link.tx_power_want_mw=settings.get(radio::setting::tx_power_mw);
@@ -277,13 +277,12 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
         // Slack target (saved setting; /tmp/kestrel-screenlock-target-us
         // overrides it while present, display/ar9311_screen.cpp).
         receiver.screen->set_slack_target_us(double(settings.get(display::setting::slack_target_us)));
-        // Genlock (saved setting): the camera chases the panel. The phase
-        // error's sender is wired once the link exists, below.
-        receiver.screen->set_genlock(settings.get(display::setting::genlock) != 0);
-        // TDD Phase / N3 (saved setting): the camera chases the radio's TDD
-        // frame instead. Its sender is wired once the link exists, below;
-        // the screen sends the change at once when it is toggled.
-        receiver.screen->set_tdd_phase(settings.get(display::setting::tdd_phase) != 0);
+        // Genlock and TDD Phase/N3 retired (run 25, menu pruned):
+        // genlock never actuated (VBLANK write path), TDD Phase
+        // measured null, Camera Lock supersedes both. Forced off;
+        // stored values are ignored, not migrated. The screen code
+        // and air announce bits stay for mixed-version rollback -
+        // this ground simply never enables or commands them.
         // Camera Lock (saved setting, default off): the camera held on
         // this screen's grid. Its sender is wired once the link exists,
         // below; the screen sends the grid from its per-second tick.
@@ -546,49 +545,16 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
                 receiver.screen->set_slack_target_us(double(us));
                 return std::string(us == 4000 ? "Slack target 4 ms" : "Slack target 7 ms");
             }
-            if(id=="genlock") {
-                const bool on = value != 0;
-                if(on && !link.air_takes_genlock())
-                    throw std::runtime_error("This air unit does not take genlock (it never said genlock=1)");
-                // Exactly one loop owns the camera VTS: genlock cannot be
-                // turned on while TDD Phase has it. (The other direction is
-                // allowed - turning TDD Phase on stands genlock down.)
-                if(on && settings.get(display::setting::tdd_phase) != 0)
-                    throw std::runtime_error("TDD Phase is on - it owns the camera phase; turn it off first");
-                if(on && settings.get(display::setting::cam_lock) != 0)
-                    throw std::runtime_error("Camera Lock is on - it owns the camera phase; turn it off first");
-                settings.set(display::setting::genlock, on ? 1 : 0);
-                settings.flush();
-                receiver.screen->set_genlock(on);
-                return std::string(on ? "Genlock on - the camera chases the panel; lock takes a minute or two"
-                                      : "Genlock off - the panel lock resumes");
-            }
-            if(id=="tdd_phase") {
-                const bool on = value != 0;
-                if(on && !link.air_takes_tdd_phase())
-                    throw std::runtime_error("This air unit does not take TDD Phase (it never said tddphase=1)");
-                if(on && settings.get(display::setting::cam_lock) != 0)
-                    throw std::runtime_error("Camera Lock is on - it owns the camera phase; turn it off first");
-                settings.set(display::setting::tdd_phase, on ? 1 : 0);
-                settings.flush();
-                link.tdd_phase = on ? 1 : 0;
-                receiver.screen->set_tdd_phase(on);
-                return std::string(on ? "TDD Phase on - the camera chases the radio's TDD frame; genlock stands down"
-                                      : "TDD Phase off - genlock may resume");
-            }
             if(id=="cam_lock") {
                 const bool on = value != 0;
                 if(on && !link.air_takes_cam_lock())
                     throw std::runtime_error("This air unit does not take camera lock (it never said camlock=1)");
-                // Exactly one loop owns the camera VTS: camera lock
-                // cannot turn on while TDD Phase has it. (Genlock is
-                // stood down by it, as TDD Phase stands genlock down.)
-                if(on && settings.get(display::setting::tdd_phase) != 0)
-                    throw std::runtime_error("TDD Phase is on - it owns the camera phase; turn it off first");
+                // The one loop that owns the camera VTS (genlock and
+                // TDD Phase retired, run 25).
                 settings.set(display::setting::cam_lock, on ? 1 : 0);
                 settings.flush();
                 receiver.screen->set_cam_lock(on);
-                return std::string(on ? "Camera Lock on - the camera held on this screen's grid; genlock stands down, settle is a few seconds (sim)"
+                return std::string(on ? "Camera Lock on - the camera held on this screen's grid; settle is a few seconds"
                                       : "Camera Lock off - the panel lock resumes");
             }
             if(id=="fast_settle") {
@@ -921,26 +887,6 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
             slack_control.value=settings.get(display::setting::slack_target_us);
             slack_control.text=slack_control.value == 4000 ? "4 ms" : "7 ms";
             slack_control.choices={{7000,"7 ms"},{4000,"4 ms"}};
-            auto& genlock_control=model.backend.controls["genlock"];
-            genlock_control={}; genlock_control.known=true;
-            genlock_control.enabled=model.backend.air_info.count("genlock") != 0;
-            genlock_control.value=settings.get(display::setting::genlock);
-            genlock_control.text=genlock_control.value ? "ON" : "OFF";
-            genlock_control.choices={{0,"OFF"},{1,"ON"}};
-            if(!genlock_control.enabled)
-                genlock_control.reason=telemetry.link_valid(now)
-                    ? "This air unit does not take genlock (it never said genlock=1)."
-                    : "Connect an air unit that takes genlock.";
-            auto& tdd_phase_control=model.backend.controls["tdd_phase"];
-            tdd_phase_control={}; tdd_phase_control.known=true;
-            tdd_phase_control.enabled=model.backend.air_info.count("tddphase") != 0;
-            tdd_phase_control.value=settings.get(display::setting::tdd_phase);
-            tdd_phase_control.text=tdd_phase_control.value ? "ON" : "OFF";
-            tdd_phase_control.choices={{0,"OFF"},{1,"ON"}};
-            if(!tdd_phase_control.enabled)
-                tdd_phase_control.reason=telemetry.link_valid(now)
-                    ? "This air unit does not take TDD Phase (it never said tddphase=1)."
-                    : "Connect an air unit that takes TDD Phase.";
             auto& cam_lock_control=model.backend.controls["cam_lock"];
             cam_lock_control={}; cam_lock_control.known=true;
             cam_lock_control.enabled=model.backend.air_info.count("camlock") != 0;
@@ -965,11 +911,35 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
             commit_lead_control.choices={{2000,"2.0 ms"},{1200,"1.2 ms"}};
             auto& slack_floor_control=model.backend.controls["slack_floor"];
             slack_floor_control={}; slack_floor_control.known=true; slack_floor_control.enabled=true;
-            slack_floor_control.value=settings.get(display::setting::slack_floor_us);
-            slack_floor_control.text=slack_floor_control.value == 3000 ? "3.0 ms" : slack_floor_control.value == 2500 ? "2.5 ms" : slack_floor_control.value == 2000 ? "2.0 ms" : "4.0 ms";
-            slack_floor_control.choices={{4000,"4.0 ms"},{3000,"3.0 ms"},{2500,"2.5 ms"},{2000,"2.0 ms"}};
+            // Sub-4 floors are 540p-only (run 25): at 1080 the span
+            // is 10-12 ms, so a sub-4 beam target is infeasible
+            // geometry. Stored sub-4 values are held at 4.0 until a
+            // 540 picture is running, then applied as stored.
+            {
+                const int stored=settings.get(display::setting::slack_floor_us);
+                const int effective=(video.height==540 || stored>=4000) ? stored : 4000;
+                static int applied_slack_floor=-1;
+                if(effective!=applied_slack_floor) {
+                    applied_slack_floor=effective;
+                    receiver.screen->set_slack_floor_us(effective);
+                }
+                slack_floor_control.value=effective;
+                slack_floor_control.text=effective == 3000 ? "3.0 ms" : effective == 2500 ? "2.5 ms" : effective == 2000 ? "2.0 ms" : "4.0 ms";
+                if(video.height==540)
+                    slack_floor_control.choices={{4000,"4.0 ms"},{3000,"3.0 ms"},{2500,"2.5 ms"},{2000,"2.0 ms"}};
+                else
+                    slack_floor_control.choices={{4000,"4.0 ms"}};
+                if(video.height!=540)
+                    slack_floor_control.reason="Sub-4 ms floors need the 540p picture (1080 span is 10-12 ms).";
+            }
             auto& span_target_control=model.backend.controls["span_target"];
-            span_target_control={}; span_target_control.known=true; span_target_control.enabled=true;
+            span_target_control={}; span_target_control.known=true;
+            // Span Target is gated-mode only (run 25): disabled in
+            // the menu while TEAR is selected, and ignored by the
+            // beam target there regardless (log: ignored-front).
+            span_target_control.enabled=settings.get(display::setting::beam_race)!=2;
+            if(!span_target_control.enabled)
+                span_target_control.reason="Span Target applies to gated beam racing only; TEAR ignores it.";
             span_target_control.value=settings.get(display::setting::span_target);
             span_target_control.text=span_target_control.value ? "ON" : "OFF";
             span_target_control.choices={{0,"OFF"},{1,"ON"}};

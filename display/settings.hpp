@@ -58,23 +58,18 @@ inline constexpr Setting<int> beam_race{"beam_race", 0};
 // Slack target on the AR9311 screen (display/ar9311_screen.cpp): how long
 // before the commit deadline a picture waits, us. 7000 is the safe default
 // (~0.05 repeats a second); 4000 saves ~3 ms for ~0.3 repeats a second on a
-// typical link. Takes effect with Beam Racing off and Genlock off (racing
-// runs at 4000 already; genlock holds 4 ms while engaged); the value is
+// typical link. Takes effect with Beam Racing off (racing runs at
+// 4000 already); the value is
 // remembered while racing and applied when it stops.
 inline constexpr Setting<int> slack_target_us{"slack_target_us", 7000};
-// Genlock on the AR9311 screen (display/ar9311_screen.cpp): the camera's
-// frame phase chases the panel's vblank instead of the panel chasing the
-// camera (the phase error goes to the air unit once a second, the panel
-// trim freezes while it is on). Off by default: it takes a minute or two
-// to settle, and needs a kestrel-air air unit that says genlock=1.
+// Genlock RETIRED (run 25): never actuated (VBLANK write path),
+// superseded by Camera Lock; menu row and handler removed, startup
+// forces it off and ignores any stored value. The key stays defined
+// so old settings files load unchanged.
 inline constexpr Setting<int> genlock{"genlock", 0};
-// TDD Phase (N3) on the AR9311 screen: the camera's frame phase chases the
-// radio's TDD frame instead, so the last strip of a picture leaves the
-// encoder just before a video slot opens (round4/n3-radio-slot-phase).
-// Off by default: the camera and TDD periods are incommensurate, so the
-// loop cannot hold the phase - the air unit's 5 s histogram gates turning
-// it on. Needs a kestrel-air air unit that says tddphase=1. While it is
-// on, genlock stands down: exactly one loop owns the camera VTS.
+// TDD Phase (N3) RETIRED (run 25): measured null; menu row and
+// handler removed, startup forces it off and ignores any stored
+// value. The key stays defined so old settings files load unchanged.
 inline constexpr Setting<int> tdd_phase{"tdd_phase", 0};
 // Fast Settle (DISPLAY > ADVANCED): the clock lock's trim-step retune
 // (display/clock_lock.hpp) - gain 0.02 -> 0.06/s, slew 4/1 -> 40/2 ppm/s,
@@ -101,9 +96,10 @@ inline constexpr Setting<int> commit_lead_us{"commit_lead_us", 2000};
 // loosening to 6 ms on a late flip and tightening back after 60 net
 // clean seconds. A lower floor (3000/2500/2000) permits earned steps
 // below 4 ms (net clean seconds, a p01 gate, no torn/refused pressure);
-// any late flip still loosens straight to 6 ms. Beam racing only:
-// whole-picture Slack Target is unchanged, and genlock still holds
-// 4 ms (steps below pause while it is on). Applies live: raising the
+// any late flip still loosens straight to 6 ms. Beam racing only,
+// and sub-4 floors are 540p-only (run 25: at 1080 the 10-12 ms
+// span makes them infeasible; stored sub-4 is held at 4000 until a
+// 540 picture runs). Applies live: raising the
 // floor above the current target raises the target at once; lowering
 // it only permits future step-downs.
 inline constexpr Setting<int> slack_floor_us{"slack_floor_us", 4000};
@@ -115,8 +111,8 @@ inline constexpr Setting<int> slack_floor_us{"slack_floor_us", 4000};
 // 1080p span 10-11.6 ms the derived target is ~7.5-8 ms: up to
 // +2 ms over the loosened 6 ms, bought back by not alternating into
 // degraded whole-picture timing. Gated beam racing only: ignored
-// in TEAR front-buffer mode (flown worse there), genlock keeps
-// 4/6 ms. Applies live within a second either way.
+// in TEAR front-buffer mode (flown worse there; menu row
+// disabled while TEAR is selected). Applies live within a second either way.
 inline constexpr Setting<int> span_target{"span_target", 0};
 // Front Phase (DISPLAY > ADVANCED): TEAR front-buffer mode only -
 // raise the beam target by 3.0 ms so strip 0 phases earlier and
@@ -124,8 +120,7 @@ inline constexpr Setting<int> span_target{"span_target", 0};
 // 3; offset from the flown margin p50, typically -2.5..-3.5 ms).
 // 0 is today's behaviour and the default. Span Target is ignored
 // in TEAR front mode either way (it worsened tearing flown
-// there); gated mode keeps Span Target and ignores this. Genlock
-// keeps 4/6 ms under both. Applies live within a second.
+// there); gated mode keeps Span Target and ignores this. Applies live within a second.
 inline constexpr Setting<int> front_phase{"front_phase", 0};
 // Camera Lock (DISPLAY > ADVANCED): the air unit's camera held on a
 // capture-time grid this screen sends (display/cam_lock.hpp), trimming
