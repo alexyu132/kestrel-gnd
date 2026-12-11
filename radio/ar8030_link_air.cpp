@@ -1532,14 +1532,24 @@ void Ar8030Link::race_housekeeping() {
         s.d_resent = blocks - race_prev_blocks_;
         s.d_known = known - race_prev_known_;
         s.d_stall = stalls - race_prev_stalls_;
-        s.fec_error = race_fec_x10000_.load() / 10000.0;
+        const int fec_raw = race_fec_x10000_.load();
+        s.fec_valid = fec_raw >= 0 && fec_raw < 9900;  // ~100% = absent/bogus
+        s.fec_error = s.fec_valid ? fec_raw / 10000.0 : 0;
         const int label = race_mcs_label_.load();
-        s.margin_db = label > -90 ? race::margin_db(race_snr_x10_.load() / 10.0, label) : 99;
+        const int snr_x10 = race_snr_x10_.load();
+        s.margin_valid = label > -90 && snr_x10 > 0;   // snr 0 = absent/bogus
+        s.margin_db = s.margin_valid ? race::margin_db(snr_x10 / 10.0, label) : 99;
     }
+    const bool prev_was_valid = race_prev_valid_;
     race_prev_blocks_ = blocks; race_prev_known_ = known; race_prev_stalls_ = stalls;
     race_prev_valid_ = linked && radio_fw == 1 && resend_known_.load();
     static uint64_t last_valid_ms = 0;
     if (s.valid && s.d_known) last_valid_ms = t;
+    const char* absent_why = s.valid && s.d_known ? "ok"
+        : !linked ? "unlinked" : radio_fw != 1 ? "radio_fw"
+        : !resend_known_.load() ? "no_resend_map" : !prev_was_valid ? "prev_invalid"
+        : known < race_prev_known_ || blocks < race_prev_blocks_ || stalls < race_prev_stalls_
+            ? "counter_reset" : "known_not_advancing";
     const auto e = race_ladder_.tick(s, linked, t);
     race_rung_ = race_ladder_.rung();
     race_score_ = last_valid_ms && t - last_valid_ms <= 1000
@@ -1570,13 +1580,15 @@ void Ar8030Link::race_housekeeping() {
     if (t - race_log_ms_ >= 5000) {
         race_log_ms_ = t;
         const int rung = race_ladder_.rung();
-        printf("ar8030: race %s R%d score %d slow %.0f resent %.1f%% stall %.1f%% fec %.1f%% snr %.1f margin %.1f profile %d mcs %d bw %d air %s rec %s\n",
+        printf("ar8030: race %s R%d score %d slow %.0f resent %.1f%% stall %.1f%% fec %.1f%% snr %.1f margin %.1f profile %d mcs %d bw %d air %s rec %s absent=%s\n",
                mode == 2 ? "RACE" : "AUTO", rung, race_score_.load(), race_ladder_.slow_score(),
                race_ladder_.resent_rate() * 100, race_ladder_.stall_rate() * 100,
-               race_fec_x10000_.load() / 100.0, race_snr_x10_.load() / 10.0,
-               race_mcs_label_.load() > -90
+               race_fec_x10000_.load() >= 0 && race_fec_x10000_.load() < 9900
+                   ? race_fec_x10000_.load() / 100.0 : -1.0,
+               race_snr_x10_.load() > 0 ? race_snr_x10_.load() / 10.0 : -1.0,
+               race_mcs_label_.load() > -90 && race_snr_x10_.load() > 0
                    ? race::margin_db(race_snr_x10_.load() / 10.0, race_mcs_label_.load()) : 99.0,
                race_eff_profile(), race_eff_max_mcs(), race_eff_max_bw(),
-               air_takes_race_ ? "race=1" : "no-race", rec_stream_.load() ? "whole" : "off");
+               air_takes_race_ ? "race=1" : "no-race", rec_stream_.load() ? "whole" : "off", absent_why);
     }
 }

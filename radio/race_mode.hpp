@@ -31,9 +31,11 @@
 // RACE locks R0 whatever the score says (the pilot accepts breakup);
 // the score still logs. Link-up starts AUTO at R2 (unknown signal,
 // never R0 blind) and walks up on proof. A score signal that goes
-// absent while linked (old radio, short reply) holds the rung for a
-// second, then falls to R2 - the fail-safe middle - and never
-// actuates blind above it; width/profile moves wait for the link.
+// absent while linked is NOT evidence of a bad link: hold the rung,
+// and if absence persists move toward R1 from either side -
+// releasing R2's width/MCS caps on a possibly clean link, never
+// blind-upshifting to R0. Bogus corroborators (fec ~100%, snr 0)
+// are absent inputs, excluded from the score.
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -78,6 +80,8 @@ inline constexpr uint64_t kUpDwellMaxMs = 60000;
 inline constexpr uint64_t kUpFailWindowMs = 15000;
 // Score absent this long while linked: fall to R2.
 inline constexpr uint64_t kScoreAbsentMs = 1000;
+// Absence this long: move toward R1 (release R2 caps / leave blind R0).
+inline constexpr uint64_t kScoreAbsentReleaseMs = 5000;
 
 // One 100 ms sample of the ground's counters. Deltas since the last
 // sample; fec_error is the held LDPC error ratio (0..1, updated at
@@ -90,6 +94,8 @@ struct Sample {
     uint32_t d_stall = 0;       // frames nothing confirmed
     double fec_error = 0;       // 0..1
     double margin_db = 99;      // predictive only
+    bool fec_valid = true;      // false: absent/bogus, term excluded
+    bool margin_valid = true;   // false: absent/bogus, term excluded
 };
 
 // The weighted score of one window, 0 clean .. 100 collapse. Loss and
@@ -159,7 +165,9 @@ class Ladder {
             const double known = double(s.d_known + prev_known_);
             resent_rate_ = double(s.d_resent + prev_resent_) / known;
             stall_rate_ = double(s.d_stall + prev_stall_) / known;
-            fast_ = score_window(resent_rate_, stall_rate_, s.fec_error, s.margin_db);
+            const double fec = s.fec_valid && s.fec_error < 0.99 ? s.fec_error : 0;
+            const double margin = s.margin_valid ? s.margin_db : 99;
+            fast_ = score_window(resent_rate_, stall_rate_, fec, margin);
             const double alpha = have_score_ ? 0.1 / 3.1 : 1.0;  // 3 s EWMA
             slow_ += alpha * (fast_ - slow_);
             have_score_ = true;
@@ -173,10 +181,12 @@ class Ladder {
         if (mode_ == Mode::Race) return e;  // locked; score logs only
         if (!linked) return e;              // outage: hold, move nothing
         if (!have_score_ || now_ms - last_valid_ms_ > kScoreAbsentMs) {
-            // No score signal: never actuate blind above R2.
-            if (rung_ < 2 && now_ms - last_change_ms_ > kScoreAbsentMs) {
-                e = {true, rung_, 2, "score absent"};
-                rung_ = 2;
+            // Absent != bad: hold; persistent absence moves toward R1
+            // (releases R2 width/MCS caps, leaves blind R0), never R0.
+            if (rung_ != 1 && now_ms - last_valid_ms_ > kScoreAbsentReleaseMs &&
+                now_ms - last_change_ms_ > kScoreAbsentMs) {
+                e = {true, rung_, 1, "score absent release"};
+                rung_ = 1;
                 last_change_ms_ = now_ms;
             }
             return e;

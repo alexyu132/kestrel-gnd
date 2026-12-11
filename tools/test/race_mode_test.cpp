@@ -1,6 +1,6 @@
 // Race Mode score + ladder (radio/race_mode.hpp): loss-first score,
 // margin never down-steps alone, fast down / slow up with dwell and
-// backoff, RACE locked, score-absent falls to R2, OFF is no rung.
+// backoff, RACE locked, score-absent holds/releases to R1, OFF is no rung.
 #include "radio/race_mode.hpp"
 
 #include <cmath>
@@ -103,11 +103,16 @@ int main() {
         l.set_mode(Mode::Auto, 0);
         uint64_t t = run_clean(l, 100, 20200);
         CHECK(l.rung() == 0);
-        Sample bad;  // invalid
+        Sample bad;  // invalid: absent != bad
         for (int i = 0; i < 5; i++) l.tick(bad, true, t += 100);
-        CHECK(l.rung() == 0);               // grace
-        for (int i = 0; i < 10; i++) l.tick(bad, true, t += 100);
-        CHECK(l.rung() == 2);               // fell to fail-safe
+        CHECK(l.rung() == 0);               // grace: hold
+        for (int i = 0; i < 60; i++) l.tick(bad, true, t += 100);
+        CHECK(l.rung() == 1);               // persistent: toward R1, never blind R0/R2-stuck
+        // Clean valid samples recover upward even with bogus fec/snr absent.
+        Sample bogus = clean(); bogus.fec_error = 1.0; bogus.fec_valid = false;
+        bogus.margin_db = -5.2; bogus.margin_valid = false;
+        for (int i = 0; i < 120; i++) l.tick(bogus, true, t += 100);
+        CHECK(l.rung() == 0 && l.fast_score() == 0 && l.slow_score() < 5);
         // Link up restarts AUTO at R2; outage moves nothing.
         l.set_mode(Mode::Race, t);
         l.set_mode(Mode::Auto, t);
@@ -117,6 +122,12 @@ int main() {
         CHECK(l.rung() == 0);               // outage: hold
         auto e = l.link_up(t);
         CHECK(e.changed && l.rung() == 2);
+    }
+    // AUTO with score never arriving: R2 caps release to R1, not stuck.
+    {
+        Ladder l; l.set_mode(Mode::Auto, 0); Sample bad;
+        for (uint64_t t = 100; t <= 6000; t += 100) l.tick(bad, true, t);
+        CHECK(l.rung() == 1);
     }
     // Actuation table is the design's R0-R2.
     CHECK(race::kRungs[0].share_permille == 500 && race::kRungs[0].retx_cap_frames == 2);
