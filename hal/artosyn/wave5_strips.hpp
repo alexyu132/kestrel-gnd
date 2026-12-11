@@ -195,6 +195,11 @@ private:
     int64_t newest_ = -1;          // the newest picture shown
     std::atomic<uint64_t> last_frame_us_{0};
     unsigned long joined_ = 0, incomplete_ = 0, waits_ = 0, decodes_ = 0, errors_ = 0;
+    // Given-up reasons (incomplete_ split): slot reused for a newer
+    // picture, decode error, retired by a shown newer picture,
+    // packets dropped upstream.
+    unsigned long incomplete_slot_ = 0, incomplete_error_ = 0,
+                  incomplete_retire_ = 0, incomplete_dropped_ = 0;
     // The stagger between the first and last strip's decode, for the next
     // picture's early ETA (an EWMA over finished pictures).
     uint64_t span_ewma_us_ = 0;

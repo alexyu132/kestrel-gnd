@@ -1003,7 +1003,7 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
             { static int race_raise_sent = -1, race_hold_sent = -1;
               const auto enc = radio_model.encoder().state();
               const int raise = enc.race_mode != 0 && enc.race_air && enc.race_rung >= 1 ? 4000 : 0;
-              const int hold = enc.race_mode != 0 && enc.race_air && enc.race_rung == 2 ? 5 : 30;
+              const int hold = 5;  // degraded hold 5 s at every rung (was 30 off R2)
               if (raise != race_raise_sent) { race_raise_sent = raise; receiver.screen->set_race_slack_raise_us(raise); }
               if (hold != race_hold_sent) { race_hold_sent = hold; receiver.screen->set_degraded_hold_s(hold); } }
             const auto recording=recorder.state();

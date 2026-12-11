@@ -351,6 +351,13 @@ class Ar9311Screen final : public PlaneScreen {
     // the decoder thread in queue_frame and read on the run thread,
     // so its fields ride atomics (single writer, approximate EWMA).
     display::PacingStats pacing_;
+    display::PresentedStats presented_stats_;  // flip intervals, run thread
+    // Per-picture timing samples since the last log line (run
+    // thread): adopt margin (beam reach - whole dec_end, + = the
+    // last strip beat the beam), strip0-ready -> commit, commit ->
+    // flip vblank. Summary on the screen-lock line.
+    std::vector<double> pic_margin_us_, pic_r0_commit_us_, pic_commit_flip_us_;
+    unsigned degrade_bad_s_ = 0;  // consecutive bad seconds (trip at 2)
     bool pacing_racing_ = false;  // ready event pacing_ is fed with
     display::DegradedDuty duty_;
     std::atomic<double> span_ewma_us_{-1};
@@ -389,11 +396,12 @@ class Ar9311Screen final : public PlaneScreen {
     double eff_slack_floor_us() const {
         return std::max(slack_floor_us_.load(), race_slack_raise_us_.load());
     }
-    // Degraded Hold seconds (30 today; Race Mode R2 asks 5, design
-    // prerequisite: the ladder, not a 30 s suspension, should own
-    // weak-signal behaviour). Applies to the next trip, never
-    // retroactively; restore grace stays 10 s.
-    std::atomic<int> degraded_hold_s_{30};
+    // Degraded Hold seconds: 5 (was 30 - at ~85% degraded duty the
+    // 30 s penalty box was the stutter; phase-reliability design
+    // section 4). Race Mode R2 asks the same 5. Applies to the next
+    // trip, never retroactively; restore grace stays 10 s, and the
+    // trip needs 2 consecutive bad seconds (degrade_bad_s_).
+    std::atomic<int> degraded_hold_s_{5};
     // A live-target raise the menu thread already applied (floor raise
     // or genlock on), for the walk's level to sync to at its next
     // tick (display/slack_floor.hpp raise_to). Remembered, not
@@ -529,7 +537,15 @@ class Ar9311Screen final : public PlaneScreen {
     // flips that landed a vblank late (the commit went after its deadline),
     // pictures replaced by a newer one before they were shown.
     unsigned lock_missed_vblanks_ = 0;
+    // Replaced split: whole-discarded (a whole picture overwritten
+    // untaken - the drop metric; ~0 racing since adopt moved before
+    // the deadline wait), early superseded by its own whole (normal
+    // completion), early superseded by the next picture (a dropped
+    // picture). lock_replaced_ is the whole-discarded count and is
+    // what sample qualification keys on.
     std::atomic<unsigned> lock_replaced_{0};
+    std::atomic<unsigned> lock_replaced_early_whole_{0};
+    std::atomic<unsigned> lock_replaced_early_next_{0};
     unsigned lock_replaced_prev_ = 0; bool lock_prev_degraded_ = false, lock_prev_racing_ = false;  // sample qualification, tick thread
     bool latest_taken_ = true;  // under mutex_: latest_ was picked up by the loop
 
@@ -1094,13 +1110,33 @@ class Ar9311Screen final : public PlaneScreen {
                               beam_tear_ ? "tear" : "on", remain_s);
             } else std::snprintf(beam_state, sizeof(beam_state), "%s", beam_tear_ ? "tear" : "on");
             const auto pacing = pacing_.finalize();
+            const auto presented_win = presented_stats_.finalize();
+            double margin_p50 = -1, margin_min = -1, r0_commit_mean = -1,
+                   commit_flip_mean = -1;
+            if (!pic_margin_us_.empty()) {
+                std::vector<double> m = pic_margin_us_;
+                std::sort(m.begin(), m.end());
+                margin_p50 = m[m.size() / 2];
+                margin_min = m.front();
+            }
+            const auto mean_of = [](const std::vector<double>& v) {
+                if (v.empty()) return -1.0;
+                double t = 0;
+                for (const double x : v) t += x;
+                return t / double(v.size());
+            };
+            r0_commit_mean = mean_of(pic_r0_commit_us_);
+            commit_flip_mean = mean_of(pic_commit_flip_us_);
             const double span_us = span_last_us_.load() &&
                     now >= span_last_us_.load() && now - span_last_us_.load() <= 10000000
                 ? span_ewma_us_.load() : -1;
-            printf("screen lock: slack min %.0f p01 %.0f p05 %.0f p50 %.0f p95 %.0f us (target %.0f), trim %+.1f ppm, camera %+.1f ppm%s, refresh %.2f us, off-median %u, late flips %u, replaced %u, in order %us (held dropped %u), beam %s shown %llu adopted %llu late %llu refused %llu, latency %.0f ms, genlock %s, n3 %s, camlock %s, pacing n %u int p50 %.0f p95 %.0f sd %.0f us late %u burst %u gaps %u, span %.1f ms, degraded duty %.1f%% (%llu/%llu s, %u trips)\n",
+            printf("screen lock: slack min %.0f p01 %.0f p05 %.0f p50 %.0f p95 %.0f us (target %.0f), trim %+.1f ppm, camera %+.1f ppm%s, refresh %.2f us, off-median %u, late flips %u, replaced whole %u early-next %u early-whole %u, in order %us (held dropped %u), beam %s shown %llu adopted %llu late %llu refused %llu, latency %.0f ms, genlock %s, n3 %s, camlock %s, pacing n %u int p50 %.0f p95 %.0f sd %.0f us late %u burst %u gaps %u, span %.1f ms, degraded duty %.1f%% (%llu/%llu s, %u trips), presented 1x %u 2x %u 3x+ %u burst %u, pic margin p50 %.0f min %.0f us n %u, r0->commit %.0f commit->flip %.0f us\n",
                    lock_slacks_.front(), at(0.01), at(0.05), at(0.5), at(0.95), shown_target_us, ppm,
                    clock_lock_.base_ppm(), clock_lock_.estimated() ? "" : " (not yet)", P, lock_late_,
-                   lock_missed_vblanks_, lock_replaced_.exchange(0), in_order_s_, held_dropped_.exchange(0),
+                   lock_missed_vblanks_, lock_replaced_.exchange(0),
+                   lock_replaced_early_next_.exchange(0),
+                   lock_replaced_early_whole_.exchange(0),
+                   in_order_s_, held_dropped_.exchange(0),
                    beam_state, (unsigned long long)early_shown_.exchange(0),
                    (unsigned long long)early_adopted_.exchange(0),
                    (unsigned long long)early_late_.exchange(0),
@@ -1110,7 +1146,14 @@ class Ar9311Screen final : public PlaneScreen {
                    span_us >= 0 ? span_us / 1000.0 : -1.0,
                    duty_.duty_pct(),
                    (unsigned long long)duty_.degraded_s(),
-                   (unsigned long long)duty_.judged_s(), duty_.trips());
+                   (unsigned long long)duty_.judged_s(), duty_.trips(),
+                   presented_win.one, presented_win.two, presented_win.many,
+                   presented_win.burst, margin_p50, margin_min,
+                   unsigned(pic_margin_us_.size()), r0_commit_mean,
+                   commit_flip_mean);
+            pic_margin_us_.clear();
+            pic_r0_commit_us_.clear();
+            pic_commit_flip_us_.clear();
             lock_missed_vblanks_ = 0;
             in_order_s_ = 0;
             lock_slacks_.clear();
@@ -1128,20 +1171,30 @@ class Ar9311Screen final : public PlaneScreen {
         // torn/refused counters read 0 and the mode cannot re-trip until
         // it restores. Restoring re-enables the ClockLock racing flag; the
         // 10 s grace covers the phase re-convergence.
-        if (beam_race_ && now >= degrade_grace_until_us_.load()) {
-            if (!beam_degraded_ && (degrade_torn_ > 2 || degrade_refused_ > 1)) {
-                beam_degraded_.store(true);
-                duty_.trip();
-                const int hold_s = degraded_hold_s_.load();
-                degrade_until_us_ = now + (uint64_t)hold_s * 1000000ULL;
-                clock_lock_.set_beam_race(false);
-                printf("display: beam racing degraded for %d s (torn %u refused %u in 1 s) - whole-picture timing\n",
-                       hold_s, degrade_torn_, degrade_refused_);
-            } else if (beam_degraded_ && now >= degrade_until_us_) {
-                beam_degraded_.store(false);
-                degrade_grace_until_us_.store(now + 10000000);
-                clock_lock_.set_beam_race(true);
-                printf("display: beam racing restored\n");
+        if (beam_race_ && beam_degraded_ && now >= degrade_until_us_) {
+            beam_degraded_.store(false);
+            degrade_bad_s_ = 0;
+            degrade_grace_until_us_.store(now + 10000000);
+            clock_lock_.set_beam_race(true);
+            printf("display: beam racing restored\n");
+        } else if (beam_race_ && !beam_degraded_ &&
+                   now >= degrade_grace_until_us_.load()) {
+            // Trip hysteresis: 2 consecutive bad seconds, so one
+            // resend burst or a restore transient cannot suspend
+            // racing; a clean second resets the count.
+            if (degrade_torn_ > 2 || degrade_refused_ > 1) {
+                if (++degrade_bad_s_ >= 2) {
+                    beam_degraded_.store(true);
+                    duty_.trip();
+                    degrade_bad_s_ = 0;
+                    const int hold_s = degraded_hold_s_.load();
+                    degrade_until_us_ = now + (uint64_t)hold_s * 1000000ULL;
+                    clock_lock_.set_beam_race(false);
+                    printf("display: beam racing degraded for %d s (torn %u refused %u in 1 s, 2 bad seconds) - whole-picture timing\n",
+                           hold_s, degrade_torn_, degrade_refused_);
+                }
+            } else {
+                degrade_bad_s_ = 0;
             }
         }
         degrade_torn_ = degrade_refused_ = 0;
@@ -1525,7 +1578,11 @@ class Ar9311Screen final : public PlaneScreen {
         {
             std::lock_guard<std::mutex> lock(mutex_);
             const bool early = frame->early;
-            if (latest_ && !latest_taken_ && !in_order_) ++lock_replaced_;
+            if (latest_ && !latest_taken_ && !in_order_) {
+                if (!latest_->early) ++lock_replaced_;
+                else if (!early && frame->pts == latest_->pts) ++lock_replaced_early_whole_;
+                else ++lock_replaced_early_next_;
+            }
             // An early picture is never held: its whole picture follows in
             // milliseconds, and holding it would show the oldest instead of
             // the newest - the opposite of racing.
@@ -1860,6 +1917,32 @@ class Ar9311Screen final : public PlaneScreen {
                     frame = !in_order_ ? latest_ : held_.empty() ? showing.frame : held_.front();
                     if (!hold_video_ && frame && frame->dec_end_ts && clock_us() - frame->dec_end_ts > 2000000)
                         frame.reset();
+                    // Adopt BEFORE the deadline wait: the whole of a
+                    // picture shown early is already on screen (the
+                    // decoder finished it in the scanned buffer), so
+                    // it never needs a commit slot. Below the wait it
+                    // starved - the next picture's early unit
+                    // overwrote it in latest_ first (shown 297,
+                    // adopted 5, replaced 299 in Alex's Dec 10 log),
+                    // torn counting ran ~50x under, and the lease
+                    // stayed on the early unit. Here it adopts the
+                    // second it is picked. No UI slot is claimed yet
+                    // at this point, so nothing to hand back.
+                    if (frame && !frame->early && showing.frame && showing.frame->early &&
+                        frame->pts == showing.frame->pts) {
+                        ++early_adopted_;
+                        pic_margin_us_.push_back(double(int64_t(early_boundary_us_) -
+                                                        int64_t(frame->dec_end_ts)));
+                        if (frame->dec_end_ts > early_boundary_us_) {
+                            ++early_late_;
+                            ++degrade_torn_;
+                        }
+                        if (frame == latest_) latest_taken_ = true;
+                        if (in_order_ && !held_.empty() && frame == held_.front())
+                            held_.pop_front();
+                        showing.frame = frame;
+                        continue;
+                    }
                     next_ui = active_ui;
                     // Anything new goes up just before the vblank, with
                     // whatever else came meanwhile (the commit lead,
@@ -1921,45 +2004,34 @@ class Ar9311Screen final : public PlaneScreen {
                     wake_.wait_for(lock, std::chrono::milliseconds(2));
                     continue;
                 }
-                if (frame && frame->early) {
+                if (frame && frame->early && frame != showing.frame) {
                     ++early_shown_;
-                    // TEAR mode: the gate never ran, so there is no beam
-                    // time to compare the last strip against. The flip's
-                    // own vblank is the boundary: a last strip finishing
-                    // after it was still decoding when the vblank passed,
-                    // i.e. the picture tore. The adopt branch below counts
-                    // it in early_late_, which the 5 s log line already
-                    // prints (refused stays 0 in TEAR mode).
-                    if (beam_tear_ && frame != showing.frame) {
+                    // TEAR mode: the gate never ran, so set the torn
+                    // boundary the gate would have: beam reach of the
+                    // last strip's first row (V + 12.33 ms at 1080p),
+                    // as gated mode and the VRX Pro renderer judge it.
+                    // The flip's own vblank (the old boundary) called
+                    // nearly every raced picture torn at span 8-11 ms
+                    // while none tore visibly - and adopt starvation
+                    // hid that by counting only ~1/50 of them. The two
+                    // fixes ship together or degraded trips constantly.
+                    if (beam_tear_) {
                         const uint64_t v = vblank_for(clock_us());
-                        if (v) early_boundary_us_ = v;
+                        if (v) {
+                            early_boundary_us_ = v;
+                            if (frame->slices && frame->slices->expected >= 2 &&
+                                frame->slices->expected <= 4) {
+                                const uint32_t last_row =
+                                    frame->slices->s[frame->slices->expected - 1].row;
+                                const uint64_t reach = display::beam_reach_us(
+                                    v, last_row, frame->height, uint32_t(height_),
+                                    row_time_us_);
+                                if (reach) early_boundary_us_ = reach;
+                            }
+                        }
                     }
                 }
-                // The whole of a picture shown early: it is on screen already
-                // (the decoder finished it in the buffer being scanned), so
-                // it is not flipped again. Committing it as well would hold
-                // this loop until the next vblank and make the next picture's
-                // early unit miss its deadline - one commit per vblank, two
-                // commits per picture, every other picture a frame late. It
-                // takes the early one's place, and the statistics follow the
-                // early flip (which is the latency this picture actually had).
-                if (frame && !frame->early && showing.frame && showing.frame->early &&
-                    frame->pts == showing.frame->pts) {
-                    ++early_adopted_;
-                    if (frame->dec_end_ts > early_boundary_us_) {
-                        ++early_late_;
-                        ++degrade_torn_;
-                    }
-                    showing.frame = frame;
-                    // A UI update claimed above rides the next commit instead:
-                    // its buffer goes back to Ready, not Pending.
-                    if (next_ui != active_ui && next_ui >= 0) {
-                        std::lock_guard<std::mutex> lock(mutex_);
-                        slots_[next_ui] = Slot::Ready;
-                        next_ui = active_ui;
-                    }
-                    continue;
-                }
+                // (Adopt lives above the deadline wait now - see there.)
                 const bool video_changed = frame != showing.frame;
                 // Beam racing: a UI-only commit takes the vblank the next
                 // picture's early unit wants, pushing its video a refresh
@@ -2009,8 +2081,19 @@ class Ar9311Screen final : public PlaneScreen {
                 // wait_flip did anyway.
                 const uint32_t flags = DRM_MODE_PAGE_FLIP_EVENT |
                     (geometry_changed ? DRM_MODE_ATOMIC_ALLOW_MODESET : 0);
+                const uint64_t commit_us = clock_us();
                 a.commit(fd_, flags, ++cookie);
                 wait_flip(cookie, video_fb);
+                if (video_changed && frame) {
+                    presented_stats_.add_flip(last_vblank_us_,
+                                        refresh_us_ ? refresh_us_ : double(frame_us_));
+                    if (frame->early) {
+                        pic_r0_commit_us_.push_back(
+                            double(int64_t(commit_us) - int64_t(frame->dec_end_ts)));
+                        pic_commit_flip_us_.push_back(
+                            double(int64_t(last_vblank_us_) - int64_t(commit_us)));
+                    }
+                }
                 clock_lock_tick(last_vblank_us_);
                 source_width = next_width;
                 source_height = next_height;

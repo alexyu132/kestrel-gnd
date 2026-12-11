@@ -14,6 +14,7 @@ bool near(double a, double b, double eps = 1.0) { return std::fabs(a - b) <= eps
 int main() {
     using display::DegradedDuty;
     using display::PacingStats;
+    using display::PresentedStats;
     using display::SpanTracker;
     constexpr double P = 16667;
 
@@ -95,6 +96,19 @@ int main() {
         CHECK(s.span_us(2000000 + 10000001) == -1, "stale reads -1");
         s.reset();
         CHECK(s.span_us(3000000) == -1, "reset");
+    }
+    // Presented intervals: locked 1x, a repeat 2x, a burst, a gap.
+    {
+        PresentedStats p;
+        uint64_t t = 0;
+        p.add_flip(t, P);
+        for (int i = 0; i < 59; ++i) { t += uint64_t(P); p.add_flip(t, P); }
+        t += 2 * uint64_t(P); p.add_flip(t, P);
+        t += 3000; p.add_flip(t, P);
+        t += 5000000; p.add_flip(t, P);
+        const auto w = p.finalize();
+        CHECK(w.one == 59 && w.two == 1 && w.burst == 1 && w.gaps == 1 && w.many == 0,
+              "presented 1x=%u 2x=%u burst=%u gaps=%u", w.one, w.two, w.burst, w.gaps);
     }
     if (failures) std::printf("%d failures\n", failures);
     else std::printf("pacing_stats: all checks passed\n");

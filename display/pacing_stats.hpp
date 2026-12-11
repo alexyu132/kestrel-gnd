@@ -107,6 +107,42 @@ class PacingStats {
     unsigned late_ = 0, burst_ = 0, gaps_ = 0;
 };
 
+// Presented cadence: intervals between flips that put a new picture
+// up (wait_flip vblank stamps), bucketed in refresh periods. This is
+// the cadence the eye reads, as opposed to PacingStats' ready
+// intervals: 1x is locked, 2x is a repeated refresh + dropped
+// picture, burst is two pictures inside one refresh.
+class PresentedStats {
+  public:
+    struct Window {
+        unsigned burst = 0, one = 0, two = 0, many = 0, gaps = 0;
+    };
+    void add_flip(uint64_t stamp_us, double period_us) {
+        if (period_us <= 0) { have_prev_ = false; return; }
+        if (have_prev_ && stamp_us > prev_us_) {
+            const double k = double(stamp_us - prev_us_) / period_us;
+            if (k > 4) ++gaps_;
+            else if (k < 0.5) ++burst_;
+            else if (k < 1.5) ++one_;
+            else if (k < 2.5) ++two_;
+            else ++many_;
+        }
+        prev_us_ = stamp_us;
+        have_prev_ = true;
+    }
+    void discontinuity() { have_prev_ = false; }
+    Window finalize() {
+        Window w{burst_, one_, two_, many_, gaps_};
+        burst_ = one_ = two_ = many_ = gaps_ = 0;
+        return w;
+    }
+
+  private:
+    uint64_t prev_us_ = 0;
+    bool have_prev_ = false;
+    unsigned burst_ = 0, one_ = 0, two_ = 0, many_ = 0, gaps_ = 0;
+};
+
 class DegradedDuty {
   public:
     // One judged second (the lock tick reached a verdict), and

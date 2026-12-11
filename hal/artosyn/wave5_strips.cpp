@@ -685,7 +685,7 @@ int Wave5Strips::slot_for(int64_t pic, int k) {
             best = (int)i;
     }
     if (best < 0) return -1;
-    if (!slot_[best].given_up) incomplete_++;
+    if (!slot_[best].given_up) { incomplete_++; incomplete_slot_++; }
     return take(best);
 }
 
@@ -799,7 +799,7 @@ void Wave5Strips::captured(int k, unsigned index, int64_t pic, bool error) {
     last_frame_us_ = now;
     if (error) {
         errors_++;
-        if (!s.given_up) incomplete_++;
+        if (!s.given_up) { incomplete_++; incomplete_error_++; }
         s.given_up = true;
     } else {
         s.got |= bit;
@@ -915,7 +915,7 @@ void Wave5Strips::emit_early(Slot& s, uint64_t now) {
 void Wave5Strips::retire_before(int64_t pic) {
     for (Slot& s : slot_) {
         if (s.pic < 0 || s.pic >= pic) continue;
-        if (!s.given_up) incomplete_++;
+        if (!s.given_up) { incomplete_++; incomplete_retire_++; }
         s.given_up = true;
         if (!s.queued) s.pic = -1;
     }
@@ -1022,9 +1022,10 @@ void Wave5Strips::log_stats() {
         // in 5 s, the zeros are the signal (a stalled or starved link),
         // and without this line the log goes silent exactly when the link
         // is dead - the state a black screen leaves behind.
-        printf("strips: %lu pictures of %d strips in 5 s, %lu given up (a strip lost or late), %lu waits for a "
+        printf("strips: %lu pictures of %d strips in 5 s, %lu given up (slot %lu error %lu retire %lu dropped %lu), %lu waits for a "
                "buffer, %lu decode errors; %.2f ms a strip, span %.2f ms, max packet %zu KB\n",
-               joined_, n_, incomplete_, waits_, errors_, decodes_ ? decode_us_ / 1000.0 / decodes_ : 0.0,
+               joined_, n_, incomplete_, incomplete_slot_, incomplete_error_,
+               incomplete_retire_, incomplete_dropped_, waits_, errors_, decodes_ ? decode_us_ / 1000.0 / decodes_ : 0.0,
                span_ewma_us_ / 1000.0, (size_t)(max_packet_bytes_.load(std::memory_order_relaxed) / 1024));
     if (loops_ > 100000) {   // ~4 a strip is the norm (2400 at 2 strips): flag a busy loop
         printf("strips: busy - %lu loops in 5 s; woken by packets %lu", loops_, woke_[0]);
@@ -1035,6 +1036,7 @@ void Wave5Strips::log_stats() {
     for (auto& w : woke_) w = 0;
     for (auto& e : woke_ev_) e = 0;
     joined_ = incomplete_ = waits_ = errors_ = decodes_ = 0;
+    incomplete_slot_ = incomplete_error_ = incomplete_retire_ = incomplete_dropped_ = 0;
     decode_us_ = 0;
     log_us_ = now;
 }
@@ -1069,7 +1071,7 @@ void Wave5Strips::run() {
         if (dropped)
             for (Slot& s : slot_) {
                 if (s.pic < 0) continue;
-                if (!s.given_up) incomplete_++;
+                if (!s.given_up) { incomplete_++; incomplete_dropped_++; }
                 s.given_up = true;
                 if (!s.queued) s.pic = -1;
             }
