@@ -519,6 +519,7 @@ class Ar9311Screen final : public PlaneScreen {
     // pictures replaced by a newer one before they were shown.
     unsigned lock_missed_vblanks_ = 0;
     std::atomic<unsigned> lock_replaced_{0};
+    unsigned lock_replaced_prev_ = 0; bool lock_prev_degraded_ = false, lock_prev_racing_ = false;  // sample qualification, tick thread
     bool latest_taken_ = true;  // under mutex_: latest_ was picked up by the loop
 
     static bool write_text(const char *path, const std::string &text) {
@@ -983,7 +984,30 @@ class Ar9311Screen final : public PlaneScreen {
         } else {
             if (genlock_resume_.exchange(false) || cam_lock_resume_.exchange(false))
                 clock_lock_.reset();
-            ppm = clock_lock_.update(double(now) / 1e6, median, P);
+            // Sample qualification (phase-reliability design 2.3):
+            // no transition seconds (degraded/racing changed), no
+            // replaced-heavy seconds (median describes pictures
+            // never shown), tag the ready event so strip-0 and
+            // whole-picture samples never mix in one fit.
+            const unsigned replaced_now = lock_replaced_.load();
+            const unsigned replaced_delta = replaced_now >= lock_replaced_prev_
+                ? replaced_now - lock_replaced_prev_ : replaced_now;
+            lock_replaced_prev_ = replaced_now;
+            const bool degraded_now = beam_degraded_.load();
+            const bool racing_now = racing_live();
+            const bool transition = degraded_now != lock_prev_degraded_ ||
+                                    racing_now != lock_prev_racing_;
+            lock_prev_degraded_ = degraded_now;
+            lock_prev_racing_ = racing_now;
+            const bool qualified = !transition &&
+                replaced_delta * 2 < ready.size() + replaced_delta;
+            const unsigned diverged_before = clock_lock_.diverged();
+            ppm = clock_lock_.update(double(now) / 1e6, median, P,
+                                     qualified, racing_now ? 1 : 0);
+            if (clock_lock_.diverged() != diverged_before)
+                printf("screen lock: ESTIMATOR DIVERGED - watchdog reset to trim %+.1f ppm "
+                       "(median slack %.0f us, target %.0f us); rate re-forms from qualified seconds\n",
+                       clock_lock_.trim_ppm(), median, clock_lock_.target_us());
             ramp_trim(ppm, now);
         }
         if (now >= lock_log_us_) {

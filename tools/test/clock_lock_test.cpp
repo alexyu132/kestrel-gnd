@@ -70,12 +70,12 @@ void report(const char *name, const Result &r) {
 }  // namespace
 
 int main() {
-    // First run: no trim learnt, the camera 400 ppm slow, slack half a frame off.
-    auto a = run(400, 12000, 0, 1500, 500);
-    report("first run, camera 400 ppm slow", a);
+    // First run: no trim learnt, the camera 250 ppm slow, slack half a frame off.
+    auto a = run(250, 12000, 0, 1500, 500);
+    report("first run, camera 250 ppm slow", a);
     CHECK(a.settle_s >= 0 && a.settle_s < 900, "settles within 15 min (%.0f)", a.settle_s);
     CHECK(std::fabs(a.final_slack - kTarget) < 400, "slack at the target (%.0f)", a.final_slack);
-    CHECK(std::fabs(a.final_trim - 400) < 5, "trim at the camera's rate (%.1f)", a.final_trim);
+    CHECK(std::fabs(a.final_trim - 250) < 5, "trim at the camera's rate (%.1f)", a.final_trim);
     CHECK(a.max_step <= 4.0001, "never faster than the PCR follows (%.3f)", a.max_step);
     CHECK(a.crossings_late == 0, "no picture past the deadline once settled (%d)", a.crossings_late);
     CHECK(a.trim_spread < 30, "trim quiet once settled (%.1f)", a.trim_spread);
@@ -83,7 +83,7 @@ int main() {
 
     // Trim learnt before: only the phase to bring in, from either side.
     for (double start : {1500.0, 9000.0, 15500.0}) {
-        auto b = run(400, start, 400, 600, 500, unsigned(start));
+        auto b = run(250, start, 250, 600, 500, unsigned(start));
         char name[64];
         std::snprintf(name, sizeof name, "learnt trim, slack from %.0f", start);
         report(name, b);
@@ -130,11 +130,11 @@ int main() {
     // Fast Settle: the trim-step retune, same camera and seed as the first
     // run. Settles sooner, still lands on the camera's rate, and never
     // steps faster than its own 40 ppm/s slew.
-    auto d = run(400, 12000, 0, 1500, 500, 1, true);
-    report("fast settle, camera 400 ppm slow", d);
+    auto d = run(250, 12000, 0, 1500, 500, 1, true);
+    report("fast settle, camera 250 ppm slow", d);
     CHECK(d.settle_s >= 0 && d.settle_s < a.settle_s, "fast settles sooner than standard (%.0f vs %.0f)", d.settle_s, a.settle_s);
     CHECK(std::fabs(d.final_slack - kTarget) < 400, "fast: slack at the target (%.0f)", d.final_slack);
-    CHECK(std::fabs(d.final_trim - 400) < 5, "fast: trim at the camera's rate (%.1f)", d.final_trim);
+    CHECK(std::fabs(d.final_trim - 250) < 5, "fast: trim at the camera's rate (%.1f)", d.final_trim);
     CHECK(d.max_step <= 40.0001, "fast: never faster than its 40 ppm/s slew (%.3f)", d.max_step);
     CHECK(d.crossings_late == 0, "fast: no picture past the deadline once settled (%d)", d.crossings_late);
 
@@ -180,9 +180,26 @@ int main() {
             k4.update(s, slack, 16667);
             max_base = std::max(max_base, std::fabs(k4.base_ppm()));
         }
-        CHECK(max_base <= 700, "estimate clamped to crystal range (%.0f ppm)", max_base);
+        CHECK(max_base <= 300, "estimate clamped to crystal range (%.0f ppm)", max_base);
         CHECK(std::fabs(k4.base_ppm() - 100) < 350,
               "estimate does not diverge under noise/steps (%.0f ppm)", k4.base_ppm());
+    }
+
+    // Qualification + watchdog: unqualified seconds hold the trim
+    // and never enter the fit; event change clears the window;
+    // base_ pinned at clamp >20 s resets loudly (diverged count).
+    {
+        display::ClockLock k5(0);
+        for (int s = 0; s < 30; ++s) k5.update(s, 7000, 16667, true, 1);
+        const double base_before = k5.base_ppm();
+        for (int s = 30; s < 40; ++s) k5.update(s, 1000, 16667, false, 1);
+        CHECK(k5.base_ppm() == base_before, "unqualified seconds do not move base (%.1f)", k5.base_ppm());
+        display::ClockLock k6(0);
+        k6.expect_rate(300);
+        for (int s = 0; s < 30; ++s) k6.update(s, 7000 - s * 300.0 > 0 ? 7000 - s * 300.0 : 7000, 16667, true, 0);
+        CHECK(k6.diverged() >= 1 || std::fabs(k6.base_ppm()) < 300,
+              "watchdog resets a clamp-pinned estimate (base %.0f, diverged %u)",
+              k6.base_ppm(), k6.diverged());
     }
 
     if (failures) std::printf("%d failure(s)\n", failures);

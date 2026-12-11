@@ -106,7 +106,7 @@ class ClockLock {
     ClockLock(const ClockLock& o)
         : c_(o.c_), trim_(o.trim_), base_(o.base_), have_(o.have_), estimated_(o.estimated_),
           last_t_(o.last_t_), last_slack_(o.last_slack_), phase_(o.phase_), integral_(o.integral_),
-          escape_dir_(o.escape_dir_), updates_(o.updates_), history_(o.history_) {
+          escape_dir_(o.escape_dir_), updates_(o.updates_), history_(o.history_), event_(o.event_), clamp_s_(o.clamp_s_), off_target_s_(o.off_target_s_), diverged_(o.diverged_) {
         beam_race_.store(o.beam_race_.load());
     }
     ClockLock& operator=(const ClockLock& o) {
@@ -124,12 +124,21 @@ class ClockLock {
         escape_dir_ = o.escape_dir_;
         updates_ = o.updates_;
         history_ = o.history_;
+        event_ = o.event_; clamp_s_ = o.clamp_s_; off_target_s_ = o.off_target_s_; diverged_ = o.diverged_;
         return *this;
     }
 
     // A second's pictures: their median slack at time t (s). Returns the trim
     // to apply, ppm.
-    double update(double t, double slack_us, double refresh_us) {
+    // qualified=false: this second must not enter the rate fit
+    // (transition second, replaced-heavy, too few pictures - the
+    // caller judges; phase-reliability design section 2.3). The
+    // trim holds; phase/integral bookkeeping continues so the next
+    // qualified fit is continuous. event_racing tags the ready
+    // event (1 strip-0, 0 whole-picture, -1 unknown): a change
+    // clears the fit window - never mix populations in one fit.
+    double update(double t, double slack_us, double refresh_us,
+                  bool qualified = true, int event_racing = -1) {
         if (have_ && (t - last_t_ > 3 || t <= last_t_)) reset();
         double dt = 1;
         if (have_) {
@@ -154,6 +163,26 @@ class ClockLock {
         last_t_ = t;
         last_slack_ = slack_us;
         ++updates_;
+        if (event_racing >= 0 && event_ != event_racing) {
+            if (event_ >= 0) history_.clear();
+            event_ = event_racing;
+        }
+        // Divergence watchdog: base_ pinned at the clamp, or the
+        // median outside target +-3 ms for >20 s while estimated,
+        // means the estimator is not describing this link. Reset to
+        // the current trim (bounded), clear the window, and flag it
+        // for the caller to log loudly - never silently.
+        if (estimated_ && std::fabs(base_) >= 299) ++clamp_s_; else clamp_s_ = 0;
+        if (estimated_ && std::fabs(target_us() - slack_us) > 3000) ++off_target_s_;
+        else off_target_s_ = 0;
+        if (clamp_s_ > 20 || off_target_s_ > 20) {
+            estimated_ = false;
+            history_.clear();
+            base_ = std::clamp(trim_, -300.0, 300.0);
+            clamp_s_ = off_target_s_ = 0;
+            ++diverged_;
+        }
+        if (!qualified) return trim_;
         // phase(t) - integral(trim) falls at the camera's own rate (the trim
         // that would hold the slack): its slope is -base.
         history_.push_back({t, phase_ - integral_});
@@ -166,18 +195,18 @@ class ClockLock {
             // (degraded trip/restore, racing on/off) step the phase,
             // and the first fit was taken raw. A real camera/panel
             // rate offset is a crystal offset - hundreds of ppm, not
-            // thousands - so: clamp the fit to +-700 ppm, blend the
+            // thousands - so: clamp the fit to +-300 ppm (phase-reliability design: legitimate trims are tens of ppm), blend the
             // first fit from the current trim instead of taking it
-            // raw, and rate-limit base_ movement to 25 ppm/s so one
+            // raw, and rate-limit base_ movement to 10 ppm/s so one
             // noisy window cannot swing the estimate. The drift term
             // still corrects phase at up to max_drift on top.
-            const double fit = std::clamp(-fit_slope(), -700.0, 700.0);
+            const double fit = std::clamp(-fit_slope(), -300.0, 300.0);
             if (!estimated_) {
                 base_ = trim_ + std::clamp(0.25 * (fit - trim_), -100.0, 100.0);
             } else {
-                base_ += std::clamp(0.05 * (fit - base_), -25.0, 25.0);
+                base_ += std::clamp(0.05 * (fit - base_), -10.0, 10.0);
             }
-            base_ = std::clamp(base_, -700.0, 700.0);
+            base_ = std::clamp(base_, -300.0, 300.0);
             estimated_ = true;
         }
         // Toward the target without crossing the deadline: the error is taken
@@ -269,6 +298,7 @@ class ClockLock {
         have_ = false;
         estimated_ = false;
         escape_dir_ = 0;
+        clamp_s_ = off_target_s_ = 0;
         history_.clear();
         updates_ = 0;
     }
@@ -277,13 +307,14 @@ class ClockLock {
     // estimates refine it.
     void expect_rate(double ppm) {
         reset();
-        base_ = std::clamp(ppm, -700.0, 700.0);
+        base_ = std::clamp(ppm, -300.0, 300.0);
         estimated_ = true;
     }
     // Seconds of pictures since the last reset or set_rate. The first
     // estimates swing (+240 ppm seen on the way to +135): an estimate is
     // worth keeping after a couple of minutes.
     unsigned updates() const { return updates_; }
+    unsigned diverged() const { return diverged_; }  // watchdog resets so far
 
   private:
     struct Sample { double t, q; };
@@ -303,6 +334,7 @@ class ClockLock {
     std::atomic<bool> beam_race_{false};
     double last_t_ = 0, last_slack_ = 0, phase_ = 0, integral_ = 0;
     int escape_dir_ = 0;
+    int event_ = -1; unsigned clamp_s_ = 0, off_target_s_ = 0, diverged_ = 0;
     unsigned updates_ = 0;
     std::deque<Sample> history_;
 };
