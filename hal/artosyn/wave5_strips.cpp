@@ -675,6 +675,24 @@ int Wave5Strips::slot_for(int64_t pic, int k) {
         s.given_up = pic <= newest_;
         return (int)i;
     };
+    // TEAR front-buffer: decode into the buffer being scanned out, so
+    // bands land mid-scanout with no flip latch. The screen names it
+    // (front_owner); only while it asks (mode 2, not degraded), the
+    // slot is not queued to a decoder, and the picture is newer than
+    // the one showing. The showing lease stays - that is the point:
+    // its bands are overwritten under the beam. First TEAR picture
+    // after a mode change has no front owner yet and flips normally,
+    // establishing the front buffer.
+    if (out_->front_tear() && pic > newest_) {
+        const std::weak_ptr<void> front = out_->front_owner();
+        if (!front.expired())
+            for (size_t i = 0; i < slot_.size(); i++) {
+                Slot& s = slot_[i];
+                if (!s.queued && s.owner && !s.owner.owner_before(front) &&
+                    !front.owner_before(s.owner))
+                    return take(i);
+            }
+    }
     for (size_t i = 0; i < slot_.size(); i++)
         if (slot_free(slot_[i])) return take(i);
     int best = -1;

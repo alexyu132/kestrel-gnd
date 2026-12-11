@@ -266,6 +266,8 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
                 thumbnails.capture(frame);screen->queue_frame(std::move(frame));
             }
             void request_flush() override {screen->request_flush();decoded_pts=0;}
+            bool front_tear() const override {return screen->front_tear();}
+            std::weak_ptr<void> front_owner() const override {return screen->front_owner();}
         };
         auto receiver = platform::make_software_receiver(o.platform, codec, &stop);
         // Beam racing (saved setting: 0 off, 1 gated, 2 tear;

@@ -328,6 +328,18 @@ class Ar9311Screen final : public PlaneScreen {
     std::atomic<bool> beam_race_{false};
     // TEAR mode (beam_race setting 2): flip strip 0 without the gate.
     std::atomic<bool> beam_tear_{false};
+    // TEAR front-buffer (Alex design decision, run 24): mode 2 decodes
+    // into the buffer being scanned out - no vblank flip latch, bands
+    // land mid-scanout, tearing visible by construction. OFF/gated
+    // stay back-buffer exactly as before. front_owner_ is the showing
+    // picture's frame_ref (under mutex_, refreshed each run-loop pass);
+    // the strips joiner queries it per picture (hal/vdec.hpp). HUD
+    // latency in front mode stamps strip-0 decode end (row 0 written
+    // into the scanned buffer), not flip completion - documented on
+    // the mode-change log line and beam state reads tear-front.
+    std::weak_ptr<void> front_owner_;  // under mutex_
+    std::atomic<uint64_t> front_shown_{0};
+    uint64_t front_tick_vblank_ = 0;  // run thread: tick owed (no flips in front mode)
     // Degraded mode: when torn or refused pictures exceed the rolling 1 s
     // budget (see clock_lock_tick), racing is suspended for 30 s and the
     // link runs whole-picture timing instead of alternating raced/late per
@@ -1151,7 +1163,7 @@ class Ar9311Screen final : public PlaneScreen {
                     (long long)((degrade_until_us_ > now ? degrade_until_us_ - now : 0) / 1000000);
                 std::snprintf(beam_state, sizeof(beam_state), "%s degraded %llds left",
                               beam_tear_ ? "tear" : "on", remain_s);
-            } else std::snprintf(beam_state, sizeof(beam_state), "%s", beam_tear_ ? "tear" : "on");
+            } else std::snprintf(beam_state, sizeof(beam_state), "%s", beam_tear_ ? "tear-front" : "on");
             const auto pacing = pacing_.finalize();
             const auto presented_win = presented_stats_.finalize();
             double margin_p50 = -1, margin_min = -1, r0_commit_mean = -1,
@@ -1694,6 +1706,8 @@ class Ar9311Screen final : public PlaneScreen {
         if (on) set_in_order(false);
         printf("display: beam racing %s%s (first strip up, tearing allowed)\n", on ? "on" : "off",
                tear ? ", tear mode" : "");
+        if (tear)
+            printf("display: TEAR is front-buffer: strips decode into the scanned buffer, no vblank flip latch; HUD latency stamps strip-0 decode end (row 0 written), centre ~+8 ms scanout on top\n");
     }
     void set_slack_target_us(double us) override {
         // The whole-picture target only: while beam racing the lock runs at
@@ -1936,6 +1950,11 @@ class Ar9311Screen final : public PlaneScreen {
     VideoStats video_stats() const override {
         std::lock_guard<std::mutex> lock(mutex_); return video_stats_;
     }
+    bool front_tear() const override { return beam_tear_.load() && racing_live(); }
+    std::weak_ptr<void> front_owner() const override {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return front_tear() ? front_owner_ : std::weak_ptr<void>{};
+    }
     uint64_t presented() const override { return presented_.load(); }
     uint64_t overlay_presented() const override { return ui_updates_.load(); }
     void hold_video(bool on) override { hold_video_=on;wake_.notify_all(); }
@@ -1974,11 +1993,24 @@ class Ar9311Screen final : public PlaneScreen {
             }
             while (!*stop_ && !failed_) {
                 drop_expired_fbs();
+                // Front mode makes no flips, so the per-second lock /
+                // degraded / camlock tick rides strip-0 adopts instead
+                // (deferred here: tick locks mutex_, adopt holds it).
+                if (front_tick_vblank_) {
+                    const uint64_t v = front_tick_vblank_;
+                    front_tick_vblank_ = 0;
+                    clock_lock_tick(v);
+                }
                 std::shared_ptr<DecodedUnit> frame;
                 {
                     std::unique_lock<std::mutex> lock(mutex_);
                     // In order: the oldest held picture, else nothing new.
                     frame = !in_order_ ? latest_ : held_.empty() ? showing.frame : held_.front();
+                    // Front-buffer owner for the strips joiner: the
+                    // buffer being scanned now (TEAR only; front_tear
+                    // gates the query).
+                    front_owner_ = showing.frame ? std::weak_ptr<void>(showing.frame->frame_ref)
+                                                 : std::weak_ptr<void>{};
                     if (!hold_video_ && frame && frame->dec_end_ts && clock_us() - frame->dec_end_ts > 2000000)
                         frame.reset();
                     // Adopt BEFORE the deadline wait: the whole of a
@@ -2016,6 +2048,64 @@ class Ar9311Screen final : public PlaneScreen {
                         if (in_order_ && !held_.empty() && frame == held_.front())
                             held_.pop_front();
                         showing.frame = frame;
+                        continue;
+                    }
+                    // TEAR front-buffer: strip 0 already landed in the
+                    // scanned buffer - there is no flip to wait for.
+                    // Adopt in place, stamp latency at strip-0 decode
+                    // end (row 0 written; centre +~8 ms scanout), feed
+                    // presented pacing with that stamp, and set the
+                    // beam-reach boundary the whole adopt judges torn
+                    // by (severe-only degraded trip, as before).
+                    if (frame && frame->early && beam_tear_.load() && racing_live() &&
+                        showing.frame && frame->pts != showing.frame->pts &&
+                        same_owner(std::weak_ptr<void>(showing.frame->frame_ref), frame->frame_ref)) {
+                        ++early_shown_;
+                        ++front_shown_;
+                        const uint64_t v = vblank_for(frame->dec_end_ts);
+                        if (v) {
+                            early_boundary_us_ = v;
+                            if (frame->slices && frame->slices->expected >= 2 &&
+                                frame->slices->expected <= 4) {
+                                const uint32_t last_row =
+                                    frame->slices->s[frame->slices->expected - 1].row;
+                                const uint64_t reach = display::beam_reach_us(
+                                    v, last_row, frame->height, uint32_t(height_),
+                                    row_time_us_);
+                                if (reach) early_boundary_us_ = reach;
+                            }
+                        }
+                        presented_stats_.add_flip(frame->dec_end_ts,
+                                    refresh_us_ ? refresh_us_ : double(frame_us_));
+                        pic_r0_commit_us_.push_back(0);  // no commit in front mode
+                        if (frame == latest_) latest_taken_ = true;
+                        showing.frame = frame;
+                        ++video_updates_;
+                        const uint64_t stamp = frame->dec_end_ts;
+                        if (!stats_start_) stats_start_ = stamp;
+                        ++stats_frames_;
+                        if (frame->recv_ts && stamp >= frame->recv_ts &&
+                            frame->tx_processing_delay_us != kAirUnknown)
+                            latency_samples_.push_back(float(stamp - frame->recv_ts +
+                                uint64_t(frame->tx_encode_delay_us) +
+                                frame->tx_processing_delay_us) / 1000);
+                        video_stats_.stamp_us = stamp;
+                        video_stats_.pts_us = frame->pts;
+                        video_stats_.width = frame->width;
+                        video_stats_.height = frame->height;
+                        if (stamp >= stats_start_ && stamp - stats_start_ >= 1000000) {
+                            video_stats_.fps = int(std::lround(stats_frames_ * 1000000.0 /
+                                                               (stamp - stats_start_)));
+                            video_stats_.latency_ms = -1;
+                            if (!latency_samples_.empty()) {
+                                auto middle = latency_samples_.begin() + latency_samples_.size() / 2;
+                                std::nth_element(latency_samples_.begin(), middle, latency_samples_.end());
+                                video_stats_.latency_ms = *middle;
+                            }
+                            latency_samples_.clear(); stats_frames_ = 0; stats_start_ = stamp;
+                        }
+                        ++presented_;
+                        if (v) front_tick_vblank_ = v;
                         continue;
                     }
                     next_ui = active_ui;

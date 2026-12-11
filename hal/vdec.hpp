@@ -21,6 +21,13 @@ public:
     // Before the decoder frees its buffers (a new resolution): the sink lets
     // go of the pictures it holds, and returns once it has.
     virtual void request_flush() = 0;
+    // TEAR front-buffer (Ar9311Screen, beam_race mode 2): the strips
+    // joiner decodes each new picture into the buffer currently being
+    // scanned out (front_owner's frame_ref), bands landing mid-scanout,
+    // no vblank flip latch. False/empty = back-buffer as always
+    // (OFF/gated/degraded). Queried per picture by the joiner.
+    virtual bool front_tear() const { return false; }
+    virtual std::weak_ptr<void> front_owner() const { return {}; }
 };
 
 // The screen a hardware decoder decodes for: the DRM device its buffers are
