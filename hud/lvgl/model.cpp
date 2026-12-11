@@ -167,6 +167,16 @@ std::vector<MenuRow> Model::rows(uint64_t now) const {
                 "960x540 scaler output alone) and the safe default. A/B it at 540p: edges and "
                 "field of view, sharpness, the air log's extent check and binning_filter "
                 "readback. Applies LIVE; if the picture breaks, flip it back OFF."));
+        if (backend.controls.count("Codec Clock"))
+            result.insert(result.begin() + at++, unavailable("Codec Clock", "Codec Clock",
+                "Wave521C codec clock on both ends, air encoder and this unit's decoder. "
+                "DEFAULT is the bootloader rate, today's behaviour. Vendor software caps "
+                "at 300 MHz; 400/500/600 are direct clock-source writes, 600 is twice "
+                "the vendor cap, so step up one at a time and watch temperature and "
+                "picture stability. Applies LIVE; temperature is logged while raised "
+                "and 100 C reverts that end to 300 MHz. DEFAULT restores the "
+                "bootloader rate only at next boot, so note the dmesg clock register "
+                "before raising it."));
         if (backend.controls.count("Binned 544"))
             result.insert(result.begin() + at++, unavailable("Binned 544", "Binned 544",
                 "Bench variant of 540p: OFF is the CVISP scaler 960x540 from the full "

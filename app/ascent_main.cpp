@@ -235,6 +235,7 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
         o.link.early_strip_frac=settings.get(radio::setting::ar8030_early_strip_frac);
         o.link.ring_cap_ms=settings.get(radio::setting::ar8030_ring_cap_ms);
         o.link.binning_filter=settings.get(radio::setting::ar8030_binning_filter);
+        o.link.codec_clock=settings.get(radio::setting::ar8030_codec_clock);
         o.link.binned544=settings.get(radio::setting::ar8030_binned544);
         o.link.debug540=settings.get(radio::setting::ar8030_debug540);  // TEMPORARY debug540
         o.link.race_mode=settings.get(radio::setting::ar8030_race_mode);
@@ -839,6 +840,19 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
                     telemetry.cpu_temperature_x100=kestrel_ui::Telemetry::unavailable;
                     if(!temperature_path.empty()) temperature_path.clear();
                     supply_path.clear();
+                }
+                // Codec Clock raised: log this unit's temperature every
+                // 10 s, revert the local decoder to 300 MHz at 100 C
+                // (the air unit does the same for its encoder).
+                if(const int cc=settings.get(radio::setting::ar8030_codec_clock); cc>0 && telemetry.cpu_temperature_x100>0) {
+                    static int cc_ticks=0;
+                    if(telemetry.cpu_temperature_x100>=10000 && cc>300) {
+                        if(FILE *f=fopen("/sys/module/wave5/parameters/codec_clock_mhz","w")) { fprintf(f,"300\n"); fclose(f); }
+                        printf("codec clock %d MHz at %d.%02d C: local decoder reverted to 300 MHz\n",cc,telemetry.cpu_temperature_x100/100,telemetry.cpu_temperature_x100%100);
+                    } else if(++cc_ticks>=10) {
+                        cc_ticks=0;
+                        printf("codec clock %d MHz, goggle SoC %d.%02d C\n",cc,telemetry.cpu_temperature_x100/100,telemetry.cpu_temperature_x100%100);
+                    }
                 }
                 long millivolts=0;
                 std::ifstream supply(supply_path);

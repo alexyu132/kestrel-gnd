@@ -65,6 +65,7 @@ struct Ar8030Config {
     int early_strip_frac = 650;      // ar8030_early_strip_frac: per mille, sent once its info says earlyfrac=1
     int ring_cap_ms = 0;             // ar8030_ring_cap_ms: the ring's age cap, sent once its info says ringcap=1
     int binning_filter = 0;          // ar8030_binning_filter: ISP gate on/off, sent once its info says binningfilter=1
+    int codec_clock = 0;             // ar8030_codec_clock: codec MHz, local decoder + sent once its info says codecclock=1
     int binned544 = 0;               // ar8030_binned544: bench binned variant on/off, sent once its info says binned544=1
     int debug540 = 0;                // TEMPORARY ar8030_debug540 packed variant+pokes, sent once its info says debug540=1
     int race_mode = 0;               // ar8030_race_mode: 0 OFF, 1 AUTO, 2 RACE (radio/race_mode.hpp)

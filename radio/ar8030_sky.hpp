@@ -129,6 +129,12 @@ enum Cmd : uint8_t {
                                   // says binningfilter=1 in its info; live, no
                                   // channel recreate. 0x4d is the next free
                                   // command (0x40..0x4c are taken).
+    CMD_KA_CODEC_CLOCK    = 0x52,  // u16 LE MHz (0 bootloader rate, else
+                                  // 300/400/500/600): Wave521C codec
+                                  // clock - kestrel-air that says
+                                  // codecclock=1 in its info; live.
+                                  // 0x52 is the next free command
+                                  // (0x40..0x51 are taken).
     CMD_KA_BINNED544      = 0x4e,  // u8 on (1) or off (0): the bench binned
                                   // 960x544 variant at the next 540p
                                   // selection - kestrel-air that says

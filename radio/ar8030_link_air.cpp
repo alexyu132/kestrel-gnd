@@ -799,6 +799,7 @@ void Ar8030Link::apply_pending_settings() {
             case CAM_TDD_PHASE: cmd = sky::CMD_KA_TDD_PHASE;  name = "tdd phase on/off"; break;
             case CAM_RING_CAP:  cmd = sky::CMD_KA_RING_CAP;   name = "ring cap ms"; break;
             case CAM_BINNING_FILTER: cmd = sky::CMD_KA_BINNING_FILTER; name = "binning filter on/off"; break;
+            case CAM_CODEC_CLOCK: cmd = sky::CMD_KA_CODEC_CLOCK; name = "codec clock MHz"; break;
             case CAM_BINNED544: cmd = sky::CMD_KA_BINNED544; name = "binned 544 on/off"; break;
             case CAM_DEBUG540: cmd = sky::CMD_KA_DEBUG540; name = "debug540 variant+pokes"; break;  // TEMPORARY
             case CAM_LINK_PROFILE: cmd = sky::CMD_KA_LINK_PROFILE; name = "link profile (air radio)"; break;
@@ -864,6 +865,13 @@ void Ar8030Link::apply_pending_settings() {
         // (the air reads its first byte as on/off); a saved OFF
         // reaching it is today's behaviour stated, not a change.
         if (item.first == CAM_BINNING_FILTER && !air_takes_binning_filter_) {
+            printf("ar8030: %s = %d kept for an air unit that takes it\n", name, item.second);
+            continue;
+        }
+        // Codec Clock likewise (codecclock=1): u32 payload below, the
+        // air reads MHz LE from its first two bytes; a saved DEFAULT
+        // reaching it is today's behaviour stated, not a change.
+        if (item.first == CAM_CODEC_CLOCK && !air_takes_codec_clock_) {
             printf("ar8030: %s = %d kept for an air unit that takes it\n", name, item.second);
             continue;
         }
@@ -1178,6 +1186,20 @@ void Ar8030Link::note_air_info(const uint8_t *pl, size_t n) {
             if (bf) request_setting(CAM_BINNING_FILTER, binning_filter.load());
         }
     }
+    // Codec Clock (codecclock=1): likewise a bool of its own. The
+    // saved value (DEFAULT by default) is sent when its info first
+    // says it takes it; the menu row is gated on it
+    // (UnitState.codec_clock).
+    {
+        bool cc = false;
+        for (const auto &e : kv)
+            if (e.first == "codecclock" && e.second == "1") cc = true;
+        if (cc != air_takes_codec_clock_) {
+            air_takes_codec_clock_ = cc;
+            model_.update_unit([&](air::UnitState &a) { a.codec_clock = cc; });
+            if (cc) request_setting(CAM_CODEC_CLOCK, codec_clock.load());
+        }
+    }
     // Binned 544 (binned544=1): likewise a bool of its own. The saved
     // value (OFF by default) is sent when its info first says it
     // takes it; the menu row is gated on it (UnitState.binned544).
@@ -1276,6 +1298,7 @@ void Ar8030Link::note_air_info(const uint8_t *pl, size_t n) {
                 if (air_takes_tdd_phase_) request_setting(CAM_TDD_PHASE, tdd_phase.load());
                 if (air_takes_ring_cap_) request_setting(CAM_RING_CAP, ring_cap_ms.load());
                 if (air_takes_binning_filter_) request_setting(CAM_BINNING_FILTER, binning_filter.load());
+                if (air_takes_codec_clock_) request_setting(CAM_CODEC_CLOCK, codec_clock.load());
                 if (air_takes_binned544_) request_setting(CAM_BINNED544, binned544.load());
                 if (air_takes_debug540_) request_setting(CAM_DEBUG540, debug540.load());  // TEMPORARY
                 if (air_takes_retx_cap_) request_setting(CAM_LINK_PROFILE, air_link_profile());

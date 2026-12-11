@@ -99,6 +99,7 @@ struct UnitState {
     bool early_frac = false;   // takes VIDEO > Early Strip live (its info's earlyfrac=1)
     bool ring_cap = false;     // takes VIDEO > Ring Cap live (its info's ringcap=1)
     bool binning_filter = false; // takes VIDEO > Binning Filter live (its info's binningfilter=1)
+    bool codec_clock = false;    // takes VIDEO > Codec Clock live (its info's codecclock=1)
     bool binned544 = false;      // takes VIDEO > Binned 544 (its info's binned544=1)
     bool debug540 = false;       // TEMPORARY: takes the debug540 rows (its info's debug540=1)
     bool race = false;         // takes VIDEO > Race Mode rungs (its info's race=1)

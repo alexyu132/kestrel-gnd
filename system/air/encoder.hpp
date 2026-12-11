@@ -16,6 +16,7 @@ struct EncoderState {
     int early_strip_frac = 650;    // per mille (0: off, else 550..850)
     int ring_cap_ms = 0;           // the packet ring's age cap, ms (0: off, else 8 or 4)
     int binning_filter = 0;        // the ISP binning_filter gate (0: off, 1: on)
+    int codec_clock = 0;           // Wave521C codec clock MHz (0: bootloader rate)
     int binned544 = 0;             // the bench binned 960x544 variant (0: off, 1: on)
     int debug540 = 0;              // TEMPORARY debug540 packed variant+pokes (0: normal)
     int race_mode = 0;             // Race Mode: 0 OFF, 1 AUTO, 2 RACE
@@ -89,6 +90,15 @@ static const int kArBinningVals[]     = { 0, 1 };
 static const char* kArBinningLabels[] = { "OFF", "ON" };
 static const int kArBinningCount = 2;
 
+// Codec Clock: Wave521C clock both ends (ar8030_codec_clock; DEFAULT:
+// bootloader rate, today's behaviour). Vendor change_clock caps at
+// 300 MHz; 400/500/600 are direct sel/div writes (fpvOS wave5
+// codec_clock_mhz). A kestrel-air that says codecclock=1 takes the
+// air half live; this unit's decoder is set locally either way.
+static const int kArCodecClockVals[]     = { 0, 300, 400, 500, 600 };
+static const char* kArCodecClockLabels[] = { "DEFAULT", "300 MHz", "400 MHz", "500 MHz", "600 MHz" };
+static const int kArCodecClockCount = 5;
+
 // Binned 544: the bench binned 960x544 variant of the 540p mode
 // (ar8030_binned544; 0: OFF, the default, the CVISP scaler 960x540;
 // 1: ON, sensor binned at the next 540p selection). Only an air unit
@@ -134,7 +144,8 @@ public:
     virtual Ticket set_strips(int n) = 0;           // VIDEO > Strips (one that says strips=N/M, M > 1)
     virtual Ticket set_early_strip_frac(int frac) = 0;  // VIDEO > Early Strip (one that says earlyfrac=1)
     virtual Ticket set_ring_cap(int ms) = 0;            // VIDEO > Ring Cap (one that says ringcap=1)
-    virtual Ticket set_binning_filter(int on) = 0;      // VIDEO > Binning Filter (one that says binningfilter=1)
+    virtual Ticket set_binning_filter(int on) = 0;
+    virtual Ticket set_codec_clock(int mhz) = 0;        // VIDEO > Codec Clock (one that says codecclock=1)      // VIDEO > Binning Filter (one that says binningfilter=1)
     virtual Ticket set_binned544(int on) = 0;           // VIDEO > Binned 544 (one that says binned544=1)
     virtual Ticket set_debug540(int packed) = 0;        // TEMPORARY VIDEO > 540 Debug rows (one that says debug540=1)
     virtual Ticket set_race_mode(int mode) = 0;         // VIDEO > Race Mode (one that says race=1)

@@ -44,6 +44,12 @@ inline constexpr Setting<int> ar8030_ring_cap_ms{"ar8030_ring_cap_ms", 0};
 // ISP 0x3c40 bit 0 - no register image exists for it, so what it does to
 // the picture is a bench A/B). Sent once its info says binningfilter=1.
 inline constexpr Setting<int> ar8030_binning_filter{"ar8030_binning_filter", 0};
+// VIDEO > Codec Clock: Wave521C codec clock MHz both ends (0: DEFAULT,
+// the bootloader rate, today's behaviour; else 300/400/500/600 direct
+// sel/div - vendor change_clock caps at 300). Applied to this unit's
+// decoder locally and sent to the air encoder once its info says
+// codecclock=1. Temperature logged while raised; 100 C reverts to 300.
+inline constexpr Setting<int> ar8030_codec_clock{"ar8030_codec_clock", 0};
 // VIDEO > Binned 544: bench variant of the 540p mode (0: OFF, the
 // default: the CVISP scaler 960x540 from 1920x1080; 1: ON, the sensor
 // binned 960x544 at the next 540p selection, encoder crops to 540 -
