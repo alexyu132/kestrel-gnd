@@ -11,6 +11,7 @@ namespace {
 int failures = 0;
 #define CHECK(cond, ...) do { if (!(cond)) { ++failures; std::printf("FAIL %s:%d: ", __FILE__, __LINE__); std::printf(__VA_ARGS__); std::printf("\n"); } } while (0)
 
+using display::beam_reach_us;
 using display::commit_deadline_us;
 using display::commit_slack_us;
 using display::commit_vblank_for_us;
@@ -118,6 +119,26 @@ int main() {
           "commit inside the cliff does not land on the next vblank");
     CHECK(commit_vblank_for_us(0, kFrame, now) == 0,
           "no vblank: landing vblank is not 0");
+
+    // Beam reach (early_safe's gate): the last strip's first source row,
+    // scaled to panel rows. 1080p on 1080p is unscaled; 540p's row 344
+    // (3 strips) is panel row 688 on a 1080p panel, reached twice as late
+    // as the unscaled row read; 1080p on a 720p panel is reached sooner.
+    // Row time 1080p60: 16667/1125 us.
+    const double kRow = 16667.0 / 1125.0;
+    CHECK(beam_reach_us(kVblank, 704, 1080, 1080, kRow) ==
+              kVblank + uint64_t(704 * kRow),
+          "1080p on 1080p: reach is not the unscaled row");
+    CHECK(beam_reach_us(kVblank, 344, 540, 1080, kRow) ==
+              kVblank + uint64_t(688 * kRow),
+          "540p on 1080p: reach is not the row scaled by panel/source");
+    CHECK(beam_reach_us(kVblank, 704, 1080, 720, kRow) ==
+              kVblank + uint64_t(704.0 * 720 / 1080 * kRow),
+          "1080p on 720p: reach is not scaled down");
+    CHECK(beam_reach_us(kVblank, 344, 0, 1080, kRow) == 0 &&
+              beam_reach_us(kVblank, 344, 540, 0, kRow) == 0 &&
+              beam_reach_us(kVblank, 344, 540, 1080, 0) == 0,
+          "unknown height or row time: reach is not 0 (gate refuses)");
 
     if (failures) {
         std::printf("commit_lead_test: %d failure(s)\n", failures);

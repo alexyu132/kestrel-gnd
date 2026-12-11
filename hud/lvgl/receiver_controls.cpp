@@ -88,7 +88,8 @@ void ReceiverControls::update(BackendState& state, uint64_t now) {
     choice("3D DNR",c.dnr3d,c.dnr_n || c.camera_n,has(air::kCamDnr3d),table(air::kDnrVals,air::kDnrLabels,air::kDnrCount),cam_reason);
     choice("Focus Mode",c.focus,c.camera_n,has(air::kCamFocus),{{0,"OFF"},{1,"ON"}},cam_reason);
     // The air unit's own video modes it can switch to: those its info lists
-    // (modes=, the P1 Air: 720p90 and 1080p60), else the universal ones
+    // (modes=, the P1 Air: 540p60 where its sensor bins, 720p90, 1080p60),
+    // else the universal ones
     // (720p60/100, 1080p60/100) plus any its features add (864p120/144 on a
     // Lite+, 720p90 on a P1 Air that lists none). Screen Mode Auto follows the
     // stream; 1080p100 is captured and decoded at 100 fps but this HDMI output
@@ -99,7 +100,7 @@ void ReceiverControls::update(BackendState& state, uint64_t now) {
     int offered = 0;
     for (int i = 0; i < int(video_modes_.size()); i++) {
         const auto& v = video_modes_[i];
-        const bool runs = air::video_mode_offered(u.modes_said, u.video_modes, u.features, i, v.need);
+        const bool runs = air::video_mode_offered(u.modes_said, u.video_modes, u.features, i, v.need, v.listed_only);
         offered += runs;
         if (runs || i == c.video_mode) modes.push_back({i, v.name});
     }

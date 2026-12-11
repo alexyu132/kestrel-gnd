@@ -310,7 +310,8 @@ void Ar8030Link::run() {
         int want = pending_mode_index.exchange(-1);
         if (want >= 0 && want < sky::kFpvModeCount) {
             const sky::VideoMode& m = sky::kFpvModes[want];
-            if (air_modes_said_ && !(air_modes_.load() >> want & 1)) {
+            if ((air_modes_said_ && !(air_modes_.load() >> want & 1)) ||
+                (m.listed_only && !air_modes_said_)) {
                 // Not one its info lists (modes=): it would run another. The
                 // menu is told again what it runs.
                 printf("ar8030: menu mode %s - not one this air unit runs, nothing sent\n", m.name);

@@ -76,10 +76,13 @@ inline uint16_t cam_settings_of(const std::string &list) {
 // Whether the Video Mode list's mode i, which takes the feature bits `need`
 // (sky::VideoMode), is one the air unit runs: one its info lists where it lists
 // them (UnitState::modes_said, video_modes), else one its features give - stock
-// and any air unit those needing none, kestrel-air those its bits say.
-inline bool video_mode_offered(bool modes_said, uint32_t modes, uint16_t features, int i, uint16_t need) {
+// and any air unit those needing none, kestrel-air those its bits say. A
+// listed_only mode (540p60) is the first kind only: where the info lists
+// nothing it is not offered, whatever the feature bits say.
+inline bool video_mode_offered(bool modes_said, uint32_t modes, uint16_t features, int i, uint16_t need,
+                               bool listed_only = false) {
     if (modes_said) return i >= 0 && i < 32 && (modes >> i & 1);
-    return (need & ~features) == 0;
+    return !listed_only && (need & ~features) == 0;
 }
 
 struct UnitState {

@@ -432,7 +432,7 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
         dvr::StreamPlayer::State playback;
         uint64_t playback_checked=0;
         std::vector<kestrel_ui::ReceiverControls::VideoMode> video_modes;
-        for(int i=0;i<sky::kFpvModeCount;i++) video_modes.push_back({sky::kFpvModes[i].name,sky::kFpvModes[i].need});
+        for(int i=0;i<sky::kFpvModeCount;i++) video_modes.push_back({sky::kFpvModes[i].name,sky::kFpvModes[i].need,sky::kFpvModes[i].listed_only});
         kestrel_ui::ReceiverControls controls(radio_model.camera(),radio_model.encoder(),radio_model.air_radio(),radio_model.air_unit(),radio_model.radio(),
                                               std::move(video_modes));
         std::vector<kestrel_ui::ReceiverChoice> screen_choices;

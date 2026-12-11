@@ -125,6 +125,9 @@ struct VideoMode {
     uint8_t     fps;
     uint16_t    need = 0;   // kestrel-air feature bits the mode takes (0: any air unit); 0x100 and
                             // up are said in its info, not its header (Ar8030Link::kAirFeat864p144)
+    bool        listed_only = false;  // offered only where its info lists it (modes=): no feature
+                                      // bit gives it, and an air unit that lists none (stock, the
+                                      // Lites) is never offered or asked for it
 };
 extern const VideoMode kFpvModes[];
 extern const int       kFpvModeCount;

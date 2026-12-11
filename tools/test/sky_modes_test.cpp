@@ -34,6 +34,14 @@ int main() {
     CHECK(sky::modes_of("2560x1440@30,junk,,1920x1080@60") == bit("1080p60"));
     CHECK(sky::modes_of("1920x1080@60:60") == bit("1080p60"));
     CHECK(sky::modes_of("") == 0);
+    // 540p60 parses from modes= where a capable P1 Air lists it, and is
+    // listed_only: no feature bit gives it (below).
+    CHECK(sky::modes_of("960x540@60,1280x720@90,1920x1080@60") ==
+          (bit("540p60") | bit("720p90") | bit("1080p60")));
+    const int m540 = index_of("540p60");
+    CHECK(m540 == 0 && sky::kFpvModes[m540].w == 960 && sky::kFpvModes[m540].h == 540 &&
+          sky::kFpvModes[m540].fps == 60 && !sky::kFpvModes[m540].need &&
+          sky::kFpvModes[m540].listed_only);
     // 720p90 is asked for at 90, on the wire as in the list.
     const int m90 = index_of("720p90");
     CHECK(m90 >= 0 && sky::kFpvModes[m90].w == 1280 && sky::kFpvModes[m90].h == 720 &&
@@ -47,6 +55,13 @@ int main() {
     CHECK(sky::fallback_mode_index(p1, 1536, 864) == index_of("1080p60"));  // its 864p
     CHECK(sky::fallback_mode_index(bit("1080p100") | bit("720p60"), 1536, 864) == sky::default_fpv_mode_index());
     CHECK(sky::fallback_mode_index(bit("1080p60"), 1280, 720) == index_of("1080p60"));
+    // A stored 540p on a unit that lists none falls back to its 1080p60,
+    // and 540p is never the fallback for another size it does not run
+    // (it sits first, so the backwards walk reaches 1080p60 first).
+    CHECK(sky::fallback_mode_index(p1, 960, 540) == index_of("1080p60"));
+    const uint32_t p1_540 = sky::modes_of("960x540@60,1280x720@90,1920x1080@60");
+    CHECK(sky::fallback_mode_index(p1_540, 1280, 720) == m90);
+    CHECK(sky::fallback_mode_index(p1_540, 1536, 864) == index_of("1080p60"));
     CHECK(sky::fallback_mode_index(0, 1920, 1080) == -1);
 
     // The Video Mode row: what the list says where there is one, whatever
@@ -64,6 +79,12 @@ int main() {
     CHECK(air::video_mode_offered(false, 0, need864, m864, need864));
     CHECK(!air::video_mode_offered(false, 0, 0, m90, need90));   // stock, the Lites
     CHECK(air::video_mode_offered(false, 0, need90, m90, need90));
+    // 540p60: offered only where listed - never by feature bits, never to
+    // an air unit that lists nothing (stock, the Lites).
+    CHECK(air::video_mode_offered(true, p1_540, 0, m540, 0, true));
+    CHECK(!air::video_mode_offered(true, p1, 0xffff, m540, 0, true));
+    CHECK(!air::video_mode_offered(false, 0, 0xffff, m540, 0, true));
+    CHECK(!air::video_mode_offered(false, 0, 0, m540, 0, true));
 
     std::printf(fails ? "%d FAILED\n" : "all passed\n", fails);
     return fails ? 1 : 0;

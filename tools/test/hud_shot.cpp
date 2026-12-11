@@ -305,11 +305,13 @@ int main(int argc, char** argv) {
     {
         std::vector<std::string> names;
         std::vector<uint16_t> needs;
+        std::vector<bool> listed;
         for (int i = 0; i < sky::kFpvModeCount; i++) {
             names.push_back(sky::kFpvModes[i].name);
             needs.push_back(sky::kFpvModes[i].need);
+            listed.push_back(sky::kFpvModes[i].listed_only);
         }
-        osd.set_video_mode_names(names, sky::default_fpv_mode_index(), needs);
+        osd.set_video_mode_names(names, sky::default_fpv_mode_index(), needs, listed);
     }
     osd.test_init();
 

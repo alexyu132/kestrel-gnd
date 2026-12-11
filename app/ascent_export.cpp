@@ -205,8 +205,9 @@ void run_combine(int argc, char **argv) {
                                    &layout),
             "Strip tracks do not make a whole picture");
     const unsigned width = source.width, height = layout.h;
-    require((width == 1920 && height == 1080) || (width == 1280 && height == 720),
-            "Combine supports 720p and 1080p recordings");
+    require((width == 1920 && height == 1080) || (width == 1280 && height == 720) ||
+                (width == 960 && height == 540),
+            "Combine supports 540p, 720p and 1080p recordings");
     // Absolute capture times per track, then the pairing plan.
     std::vector<std::vector<uint64_t>> stamps(n);
     for (unsigned k = 0; k < n; ++k) {

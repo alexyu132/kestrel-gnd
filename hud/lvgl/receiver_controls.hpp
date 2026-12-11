@@ -13,8 +13,9 @@ namespace kestrel_ui {
 class ReceiverControls {
 public:
     // A video mode the air unit can be asked for, at its index in the
-    // radio's own table: `need` is the air feature bits it takes (0: any).
-    struct VideoMode { std::string name; uint16_t need = 0; };
+    // radio's own table: `need` is the air feature bits it takes (0: any);
+    // a listed_only mode is offered only where its info lists it (modes=).
+    struct VideoMode { std::string name; uint16_t need = 0; bool listed_only = false; };
     // The radio's table is handed in (the app does): the menu is not built on
     // the radio.
     ReceiverControls(air::Camera& c, air::Encoder& e, air::Radio& a, air::Unit& u, gnd::Radio& g,

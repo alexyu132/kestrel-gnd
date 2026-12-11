@@ -256,7 +256,12 @@ class Ar9311Screen final : public PlaneScreen {
     // firmware shows the screen's own size and 1080p only: anything else is
     // dropped and said, not committed (a refused commit ends the session).
     bool any_scale_ = false;
+    // 960x540 (540p60) probed on its own: scaling 1536x864 does not prove
+    // the firmware takes a 2x upscale, and a firmware that takes one but
+    // not the other should keep the one it takes.
+    bool scale_540_ = false;
     bool scannable(int w, int h) const {
+        if (w == 960 && h == 540) return scale_540_;
         if (!any_scale_)
             return (w == 1920 && h == 1080) || (w == width_ && h == height_);
         return w > 0 && h > 0 && !(w & 1) && !(h & 1) && w <= 1920 && h <= 1080 &&
@@ -1021,7 +1026,9 @@ class Ar9311Screen final : public PlaneScreen {
     // scan-out reaches it, with the margin to spare (renderer.cpp's
     // early_safe, same idea, on the VRX Pro). The rows are written top to
     // bottom and the beam follows them, so the last strip is the binding
-    // one: the beam reaches its first row at V + row * row_time_us_.
+    // one: the beam reaches its first row at V + its panel row * row_time_us_
+    // (display::beam_reach_us: the source row scaled by panel/source height,
+    // so an upscaled 540p picture is not read as reached early).
     // Evaluated at commit time, not when the picture arrives: at strip-0
     // time the last strip has not even been fed yet, so there is no ETA
     // to judge by.
@@ -1032,7 +1039,8 @@ class Ar9311Screen final : public PlaneScreen {
         const uint32_t last_row = du->slices->s[du->slices->expected - 1].row;
         const uint64_t v = vblank_for(now);
         if (!v) return false;
-        const uint64_t reach = v + uint64_t(double(last_row) * row_time_us_);
+        const uint64_t reach = display::beam_reach_us(v, last_row, du->height, uint32_t(height_), row_time_us_);
+        if (!reach) return false;
         // Only a passed gate sets the boundary the adopt branch judges the
         // whole picture by: a refusal for this or another picture would
         // otherwise overwrite the showing picture's boundary and miscount
@@ -1236,9 +1244,21 @@ class Ar9311Screen final : public PlaneScreen {
                 test.add(connector_, {{"CRTC_ID", crtc_.id}});
                 test.add(crtc_, {{"MODE_ID", mode_}, {"ACTIVE", 1}});
                 any_scale_ = test.commit(fd_, DRM_MODE_ATOMIC_ALLOW_MODESET | DRM_MODE_ATOMIC_TEST_ONLY);
-                drop_other_fb();
                 printf("display: video sizes other than the screen's and 1080p: %s\n",
                        any_scale_ ? "scaled by the firmware" : "not on this firmware");
+            }
+            {
+                // And 960x540 on its own (540p60, a 2x upscale on a 1080p
+                // panel): asked, never assumed from the 1536x864 answer.
+                Atomic test;
+                test.plane(primary_, crtc_.id, blank_fb(960, 540), 960, 540, width_, height_);
+                test.plane(overlay_, crtc_.id, 0, width_, height_, width_, height_);
+                test.add(connector_, {{"CRTC_ID", crtc_.id}});
+                test.add(crtc_, {{"MODE_ID", mode_}, {"ACTIVE", 1}});
+                scale_540_ = test.commit(fd_, DRM_MODE_ATOMIC_ALLOW_MODESET | DRM_MODE_ATOMIC_TEST_ONLY);
+                drop_other_fb();
+                printf("display: 960x540 video: %s\n",
+                       scale_540_ ? "scaled by the firmware" : "not on this firmware");
             }
             printf("display: hardware planes video=%u UI=%u, DMA-BUF scanout\n", primary_.id, overlay_.id);
         } catch (...) {

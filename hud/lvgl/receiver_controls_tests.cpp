@@ -49,8 +49,8 @@ int main() {
     try {
         Camera camera; Encoder encoder; Air air; Unit unit; Ground ground;
         ReceiverControls controls(camera,encoder,air,unit,ground,
-                                  {{"720p60",0},{"720p90",0x4000},{"720p100",0},{"864p120",0x40},{"864p144",0x100},
-                                   {"1080p60",0},{"1080p100",0}});
+                                  {{"540p60",0,true},{"720p60",0},{"720p90",0x4000},{"720p100",0},{"864p120",0x40},
+                                   {"864p144",0x100},{"1080p60",0},{"1080p100",0}});
         Model model; Controller controller(model); auto& state=model.backend;
         const auto now=monotonic_us();
         state.service.connected=true;
@@ -74,44 +74,49 @@ int main() {
             // add, and always the one it runs (the bits arrive after it).
             auto offered=[&]{ std::string s; for(const auto& m:state.controls.at("Video Mode").choices) s+=m.label+" "; return s; };
             auto changed=[&]{ ++camera.revision; ++unit.revision; controls.update(state,now); };
-            camera.value.mode_n=1; camera.value.video_mode=0; unit.value.features=0; changed();
-            check(offered()=="720p60 720p100 1080p60 1080p100 ","Video Mode offers only what any air unit has without feature bits");
+            camera.value.mode_n=1; camera.value.video_mode=1; unit.value.features=0; changed();
+            check(offered()=="720p60 720p100 1080p60 1080p100 ","Video Mode offers only what any air unit has without feature bits, and not listed-only 540p60");
             unit.value.features=0x40; changed();
             check(offered()=="720p60 720p100 864p120 1080p60 1080p100 ","Video Mode adds the modes the air unit's features give");
             unit.value.features=0x4000; changed();
             check(offered()=="720p60 720p90 720p100 1080p60 1080p100 ","Video Mode adds 720p90 where the air unit says it has it");
-            unit.value.features=0; camera.value.video_mode=4; changed();
+            unit.value.features=0; camera.value.video_mode=5; changed();
             check(offered()=="720p60 720p100 864p144 1080p60 1080p100 ","Video Mode names the running mode before its feature bit arrives");
             // An air unit that lists its modes (modes=) is offered those, and
             // no other its feature bits would give.
-            unit.value.modes_said=true; unit.value.video_modes=1u<<0|1u<<5; unit.value.features=0x40;
-            camera.value.video_mode=5; changed();
+            unit.value.modes_said=true; unit.value.video_modes=1u<<1|1u<<6; unit.value.features=0x40;
+            camera.value.video_mode=6; changed();
             check(offered()=="720p60 1080p60 ","Video Mode offers only the modes the air unit lists");
             check(state.controls.at("Video Mode").enabled,"Video Mode is a choice where it lists two");
             auto refused=[&](int mode){
                 try { controls.apply("Video Mode",mode,now); } catch(const std::invalid_argument&) { return camera.calls==0; }
                 return false;
             };
-            check(refused(3),"A mode the air unit does not list is not asked for");
+            check(refused(4) && refused(0),"A mode the air unit does not list is not asked for, 540p60 included");
             // The P1 Air: 720p90 and 1080p60, 720p90 asked for at 90; not
             // 720p60, 720p100 or 1080p100, which it would run as 1080p60, at
             // 90 and at 60.
-            unit.value.video_modes=1u<<1|1u<<5; unit.value.features=0x4000; changed();
+            unit.value.video_modes=1u<<2|1u<<6; unit.value.features=0x4000; changed();
             check(offered()=="720p90 1080p60 " && state.controls.at("Video Mode").enabled,
                   "Video Mode offers a P1 Air its two modes");
-            check(refused(0) && refused(2) && refused(6),"A P1 Air is not asked for 720p60, 720p100 or 1080p100");
+            check(refused(0) && refused(1) && refused(3) && refused(7),
+                  "A P1 Air is not asked for 540p60 it does not list, 720p60, 720p100 or 1080p100");
+            // A capable P1 Air lists 540p60 too: offered first, askable.
+            unit.value.video_modes=1u<<0|1u<<2|1u<<6; changed();
+            check(offered()=="540p60 720p90 1080p60 " && state.controls.at("Video Mode").enabled,
+                  "Video Mode offers 540p60 where the air unit lists it");
             // A P1 Air whose sensor driver has no 720p modes: 1080p60 alone,
             // named, with nothing to pick.
-            unit.value.video_modes=1u<<5; unit.value.features=0; changed();
+            unit.value.video_modes=1u<<6; unit.value.features=0; changed();
             check(offered()=="1080p60 ","Video Mode offers a P1 Air its 1080p60 alone");
             check(!state.controls.at("Video Mode").enabled &&
                   state.controls.at("Video Mode").reason.find("only")!=std::string::npos,
                   "Video Mode is a reading where the air unit runs one mode");
             // Listed but none of the list's: the one it runs, named.
-            unit.value.video_modes=0; camera.value.video_mode=3; changed();
+            unit.value.video_modes=0; camera.value.video_mode=4; changed();
             check(offered()=="864p120 " && !state.controls.at("Video Mode").enabled,
                   "Video Mode names the running mode an unknown list leaves out, and offers no other");
-            camera.value.mode_n=0; camera.value.video_mode=0; unit.value.features=0;
+            camera.value.mode_n=0; camera.value.video_mode=1; unit.value.features=0;
             unit.value.modes_said=false; unit.value.video_modes=0; changed();
         }
         {

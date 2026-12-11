@@ -79,7 +79,7 @@ void Ar8030Link::check_air_modes() {
     for (int i = 0; i < sky::kFpvModeCount; i++) {
         const sky::VideoMode &m = sky::kFpvModes[i];
         if (m.w != sky_cfg.ch0_w || m.h != sky_cfg.ch0_h || m.fps != sky_cfg.ch0_fps) continue;
-        if (said ? (modes >> i & 1) : !(m.need & known & ~have)) break;
+        if (said ? (modes >> i & 1) : (!m.listed_only && !(m.need & known & ~have))) break;
         const int d = said ? sky::fallback_mode_index(modes, m.w, m.h) : sky::default_fpv_mode_index();
         if (d < 0) break;
         printf("ar8030: the air unit has no %s: asking for %s\n", m.name, sky::kFpvModes[d].name);

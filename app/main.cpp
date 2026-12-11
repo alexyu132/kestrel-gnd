@@ -245,16 +245,18 @@ int main(int argc, char **argv)
         // (falling back to the mode stock boots into).
         std::vector<std::string> names;
         std::vector<uint16_t> needs;
+        std::vector<bool> listed;
         int cur = sky::default_fpv_mode_index();
         for (int i = 0; i < sky::kFpvModeCount; i++) {
             names.push_back(sky::kFpvModes[i].name);
             needs.push_back(sky::kFpvModes[i].need);
+            listed.push_back(sky::kFpvModes[i].listed_only);
             if (ar_cfg.mode_w == sky::kFpvModes[i].w &&
                 ar_cfg.mode_h == sky::kFpvModes[i].h &&
                 ar_cfg.mode_fps == sky::kFpvModes[i].fps)
                 cur = i;
         }
-        osd->set_video_mode_names(names, cur, needs);
+        osd->set_video_mode_names(names, cur, needs, listed);
     }
 
     pthread_t tid_dvr;

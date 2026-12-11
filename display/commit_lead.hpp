@@ -71,6 +71,24 @@ inline uint64_t commit_vblank_for_us(uint64_t last_vblank_us, uint64_t frame_us,
     return next;
 }
 
+// Beam racing: when the scan-out reaches a picture row, for the early
+// gate (ar9311_screen.cpp's early_safe). The row is the source's (the last
+// strip's first row); the beam scans panel rows, and the scaler stretches
+// the picture over the panel, so the row the beam reaches it at is scaled
+// by panel/source. Unscaled, an upscaled picture (540p on a 1080p panel)
+// read as reached a whole strip-height before the beam got there, so the
+// gate refused pictures that would have made it - its 3 ms margin was
+// effectively ~8.7 ms at 540p; a downscaled one read as reached late,
+// which is the unsafe side. 0 where either height is unknown (the gate
+// refuses).
+inline uint64_t beam_reach_us(uint64_t vblank_us, uint32_t source_row,
+                              uint32_t source_height, uint32_t panel_height,
+                              double row_time_us) {
+    if (!source_height || !panel_height || !(row_time_us > 0)) return 0;
+    const double panel_row = double(source_row) * double(panel_height) / double(source_height);
+    return vblank_us + uint64_t(panel_row * row_time_us);
+}
+
 // Slack: how long before the commit deadline (a vblank less the lead) a
 // picture ready at ready_us is ready - the first deadline not before
 // it, less ready_us. The lock holds this at its target, so the deadline

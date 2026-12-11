@@ -44,6 +44,18 @@ int main() {
         hal::StripLayout l;
         CHECK(hal::StripLayout::make(2, 16, 1536, v, c, &l) && l.h == 864 && l.origin[1] == 416);
     }
+    // 540p (960 wide, 3 strips, 16 rows of overlap) stacks to 540: shown
+    // heights 196/212/196, coded rounded up to 8.
+    {
+        const uint32_t v[3] = {196, 212, 196}, c[3] = {200, 216, 200};
+        hal::StripLayout l;
+        CHECK(hal::StripLayout::make(3, 16, 960, v, c, &l) && l.w == 960 && l.h == 540 &&
+              l.origin[0] == 0 && l.origin[1] == 164 && l.origin[2] == 344);
+        for (int k = 0; k < 3; k++) {
+            CHECK(l.origin[k] + c[k] <= l.hp);
+            for (int i = 0; i < 3; i++) CHECK(!(l.off[k][i] & 31));
+        }
+    }
     // Refused: one strip, odd rows, an odd overlap, a width whose chroma rows
     // break the alignment, a strip that is all overlap, fewer coded rows
     // than shown.

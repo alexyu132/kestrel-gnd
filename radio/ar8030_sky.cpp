@@ -10,9 +10,15 @@ namespace sky {
 // wire and what the menu matches against, but the Ascents run it at 100.
 // 720p90 is the P1 Air's (its info's 720p90=1), asked for at 90: it has no
 // 720p at 120. 864p120 is kestrel-air's (its 864p120 feature): the camera's
-// 1536x864 window at a real 120 fps. An entry is matched by its size and rate,
-// never stored by its place: one can go anywhere.
+// 1536x864 window at a real 120 fps. 540p60 is the P1 Air's sensor-binned
+// mode, listed_only: it is in the list only where its info's modes= names
+// 960x540@60 (a capable sensor), never by a feature bit. It sits first so
+// fallback_mode_index, which walks the list backwards, never falls back to
+// it in place of a larger mode the unit runs (a stored 540p on a unit that
+// lists none falls back to its 1080p60). An entry is matched by its size and
+// rate, never stored by its place: one can go anywhere else.
 const VideoMode kFpvModes[] = {
+    { "540p60",    960,  540,  60, 0, true },
     { "720p60",   1280,  720,  60 },
     { "720p90",   1280,  720,  90, 0x4000 },  // Ar8030Link::kAirFeat720p90
     { "720p100",  1280,  720, 120 },
