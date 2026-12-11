@@ -12,9 +12,17 @@
 //     anchor = pts_median + (median_slack - target_slack)
 //
 // (slack over target: pictures ready too early, capture later). It is
-// then re-sent unchanged every 2.5 s and shifted by exactly the target
-// delta when the target moves (Slack Floor step, loosening, Commit
-// Lead); it is NEVER recomputed from fresh medians, or the grid would
+// then re-sent unchanged every 2.5 s and shifted when the target
+// moves (Slack Floor step, loosening, Commit Lead) by
+// cam_lock_anchor_shift_us below - a target RAISE moves the anchor
+// EARLIER (capture earlier, slack larger), the opposite sign to the
+// target delta; the caller once passed the target delta itself, so
+// every raise under Camera Lock phased strip 0 later by the raise
+// instead of earlier (Span Target ON in TEAR front mode measurably
+// worsened tearing, run 24 flight; a loosening 4 -> 6 ms likewise
+// drove the median 2 ms under target until the fallback guard
+// resumed the panel lock). It is NEVER recomputed from fresh
+// medians, or the grid would
 // chase the jitter it exists to remove. A fresh anchor is computed
 // only on engage and on a ready-event change (degraded whole-picture,
 // beam racing toggled, source/mode change), where the old grid's
@@ -34,6 +42,20 @@ namespace display {
 inline constexpr uint64_t kCamLockResendUs = 2500000;   // re-send the same grid
 inline constexpr uint64_t kCamLockGuardUs = 15000000;   // settle by then or fall back
 inline constexpr double kCamLockBandUs = 500;           // median within target +- this
+
+// How far the anchor moves when the target and/or the commit lead
+// move, us (+ = capture later). Slack = deadline - ready and ready
+// follows capture 1:1, so holding slack at a target raised by D
+// needs capture D earlier: -(new_target - old_target). The lead
+// term is the other sign: slack is measured to vblank - lead, so
+// dropping the lead 2.0 -> 1.2 ms makes every slack read +0.8 ms
+// with no phase change; capture 0.8 ms later (old_lead - new_lead)
+// brings the reading back to the same target. Consistent with
+// engage(): anchor = pts + (median - target) falls as target rises.
+inline double cam_lock_anchor_shift_us(double new_target_us, double old_target_us,
+                                       double old_lead_us, double new_lead_us) {
+    return -(new_target_us - old_target_us) + (old_lead_us - new_lead_us);
+}
 
 struct CamLockGrid {
     bool enable = false;
@@ -61,9 +83,10 @@ class CamLockSender {
         return Action::Send;
     }
 
-    // The target moved by delta_us (floor step, loosening, Commit
-    // Lead): shift the anchor by exactly that, re-send, and restart
-    // the guard - the loop must re-settle on the new phase.
+    // The target and/or lead moved: shift the anchor by
+    // delta_us = cam_lock_anchor_shift_us(...) (+ = capture
+    // later; a target raise is a negative delta), re-send, and
+    // restart the guard - the loop must re-settle on the new phase.
     Action shift(uint64_t now_us, double delta_us, double target_us, double period_us) {
         if (!engaged_) return Action::None;
         anchor_air_us_ += int64_t(std::llround(delta_us));

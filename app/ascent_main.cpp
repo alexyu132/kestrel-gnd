@@ -306,6 +306,9 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
         // Span Target (saved setting, default off): beam target from
         // the measured span p95. Applies live within a second.
         receiver.screen->set_span_target(settings.get(display::setting::span_target) != 0);
+        // Front Phase (saved setting, default off): TEAR front
+        // beam target +3.0 ms. Applies live within a second.
+        receiver.screen->set_front_phase(settings.get(display::setting::front_phase) != 0);
         auto preview_sink=std::make_shared<PreviewSink>(thumbnails,receiver.screen);
         auto source_decoder=std::make_shared<hal::SourceDecoder>([&] {
             return platform::make_software_decoder(o.platform,codec,preview_sink,&stop);
@@ -621,8 +624,16 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
                 settings.set(display::setting::span_target, on ? 1 : 0);
                 settings.flush();
                 receiver.screen->set_span_target(on);
-                return std::string(on ? "Span target on - live within 1 s: beam target from span p95 (clamp 4-8 ms), watch the screen lock log's span p95 and degraded duty"
+                return std::string(on ? "Span target on - live within 1 s: gated beam target from span p95 (clamp 4-8 ms), ignored in TEAR front mode"
                                       : "Span target off - live within 1 s: today's beam target");
+            }
+            if(id=="front_phase") {
+                const bool on = value != 0;
+                settings.set(display::setting::front_phase, on ? 1 : 0);
+                settings.flush();
+                receiver.screen->set_front_phase(on);
+                return std::string(on ? "Front phase on - live within 1 s: TEAR front beam target +3.0 ms, strip 0 earlier, watch pic margin p50/severe/pacing sd/degraded duty"
+                                      : "Front phase off - live within 1 s: today's TEAR front phase");
             }
             if(id=="dvr_mode") {
                 const bool on = value != 0;
@@ -962,6 +973,11 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
             span_target_control.value=settings.get(display::setting::span_target);
             span_target_control.text=span_target_control.value ? "ON" : "OFF";
             span_target_control.choices={{0,"OFF"},{1,"ON"}};
+            auto& front_phase_control=model.backend.controls["front_phase"];
+            front_phase_control={}; front_phase_control.known=true; front_phase_control.enabled=true;
+            front_phase_control.value=settings.get(display::setting::front_phase);
+            front_phase_control.text=front_phase_control.value ? "ON" : "OFF";
+            front_phase_control.choices={{0,"OFF"},{1,"ON"}};
             auto& dvr_mode_control=model.backend.controls["dvr_mode"];
             dvr_mode_control={}; dvr_mode_control.known=true; dvr_mode_control.enabled=true;
             dvr_mode_control.value=settings.get(dvr::setting::dvr_strip_tracks) ? 1 : 0;

@@ -85,6 +85,25 @@ int main() {
     // Genlock semantics untouched by the derived raise.
     CHECK(near(effective_beam_target_us(4000, true, true, 13000), 4000),
           "genlock holds level");
+    // TEAR front mode: Span Target ignored (flown worse there),
+    // whatever the span; gated keeps it (above).
+    CHECK(near(effective_beam_target_us(4000, true, false, 13000, true, false), 4000),
+          "front ignores span target");
+    CHECK(near(effective_beam_target_us(6000, true, false, 13000, true, false), 6000),
+          "front loosened level stands, no span raise");
+    // Front Phase: +3.0 ms (measured margin offset) in front mode
+    // only; off is today exactly; gated ignores it; genlock 4/6.
+    CHECK(near(effective_beam_target_us(4000, false, false, 13000, true, true), 7000),
+          "front phase on: level + 3ms");
+    CHECK(near(effective_beam_target_us(6000, false, false, 13000, true, true), 9000),
+          "front phase on loosened level");
+    CHECK(near(effective_beam_target_us(4000, false, false, 13000, false, true), 4000),
+          "gated ignores front phase");
+    CHECK(near(effective_beam_target_us(4000, false, true, 13000, true, true), 4000),
+          "genlock holds level under front phase");
+    // Both on in front: span ignored, front offset only - never stacked.
+    CHECK(near(effective_beam_target_us(4000, true, false, 13000, true, true), 7000),
+          "front both on: offset only, no span stack");
 
     if (failures) std::printf("span_target: %d failures\n", failures);
     else std::printf("span_target: all checks passed\n");

@@ -114,9 +114,19 @@ inline constexpr Setting<int> slack_floor_us{"slack_floor_us", 4000};
 // behaviour and the default - the walk's 4/6 ms levels exactly. At
 // 1080p span 10-11.6 ms the derived target is ~7.5-8 ms: up to
 // +2 ms over the loosened 6 ms, bought back by not alternating into
-// degraded whole-picture timing. Beam racing only; genlock keeps
+// degraded whole-picture timing. Gated beam racing only: ignored
+// in TEAR front-buffer mode (flown worse there), genlock keeps
 // 4/6 ms. Applies live within a second either way.
 inline constexpr Setting<int> span_target{"span_target", 0};
+// Front Phase (DISPLAY > ADVANCED): TEAR front-buffer mode only -
+// raise the beam target by 3.0 ms so strip 0 phases earlier and
+// the pic margin centres near 0 (display/span_target.hpp point
+// 3; offset from the flown margin p50, typically -2.5..-3.5 ms).
+// 0 is today's behaviour and the default. Span Target is ignored
+// in TEAR front mode either way (it worsened tearing flown
+// there); gated mode keeps Span Target and ignores this. Genlock
+// keeps 4/6 ms under both. Applies live within a second.
+inline constexpr Setting<int> front_phase{"front_phase", 0};
 // Camera Lock (DISPLAY > ADVANCED): the air unit's camera held on a
 // capture-time grid this screen sends (display/cam_lock.hpp), trimming
 // its frame length instead of the panel chasing it. Off by default -

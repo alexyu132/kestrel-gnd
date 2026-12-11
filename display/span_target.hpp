@@ -50,7 +50,36 @@
 //    quantises to 0.5 ms so the camera-lock anchor is not shifted
 //    by distribution noise every second. Genlock keeps its 4/6 ms
 //    semantics: the derived raise does not apply while it is on,
-//    as Slack Floor steps below 4 ms pause under it.
+//    as Slack Floor steps below 4 ms pause under it. It also does
+//    not apply in TEAR front-buffer mode (run 25): flown there
+//    with Camera Lock on, Span Target ON worsened the tearing.
+//    That flight predates the cam-lock anchor-shift sign fix
+//    (display/cam_lock.hpp: a target raise phased strip 0 later
+//    by the raise instead of earlier), which may have caused the
+//    worsening; the guard stays until front mode is re-measured
+//    with the fix, and Front Phase below is the front-mode knob.
+//    Gated mode keeps Span Target.
+//
+// 3. Front Phase (DISPLAY > ADVANCED, default OFF = today): in
+//    TEAR front-buffer mode, raise the beam target by a fixed
+//    offset so strip 0 phases earlier against the beam and the
+//    pic margin centres near 0. The offset is the measured
+//    margin offset, not a model: flown front-buffer at 1080p
+//    (ga2bb9ec6), margin p50 ranged -0.1..-5.0 ms across windows,
+//    typically -2.5..-3.5 ms, span 9.7-12.2 ms - so +3.0 ms of
+//    target (strip 0 ready 3 ms earlier, whole picture decoded
+//    3 ms earlier against the same beam reach) centres the
+//    typical window. The screen-lock line logs margin p50 /
+//    severe / pacing sd / degraded duty with the toggle state,
+//    so the A/B proves or refutes the 3 ms on the next flight;
+//    it is not re-derived live from the margin distribution
+//    (a live loop on margin would chase burst noise - severe
+//    tears cluster 12-25 in burst windows, 0-6 typical).
+//    Front mode only: gated/OFF targets are untouched, and
+//    genlock keeps its 4/6 ms semantics (the offset does not
+//    apply under it, as the span raise does not). Camera Lock
+//    reads the raised beam target, so its anchor shifts by the
+//    offset through the existing target-moved path.
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
@@ -133,15 +162,28 @@ inline double span_derived_target_us(double span_p95_us) {
     return std::round(raw / kSpanTargetStepUs) * kSpanTargetStepUs;
 }
 
-// The live beam target: the walk's level, raised to the derived
-// value only while Span Target is on and genlock is off. Off (the
-// default) is the level exactly - today's behaviour.
+// Front Phase offset (header point 3): the measured typical
+// margin offset, +3.0 ms of beam target in TEAR front mode.
+inline constexpr double kFrontPhaseOffsetUs = 3000;
+
+// The live beam target: the walk's level, raised to the span-
+// derived value only while Span Target is on, genlock is off and
+// the mode is not TEAR front-buffer; plus the Front Phase offset
+// only in TEAR front mode with Front Phase on and genlock off.
+// Both toggles off (the defaults) is the level exactly - today's
+// behaviour, in every mode.
 inline double effective_beam_target_us(double level_us, bool span_target_on,
-                                       bool genlock_on, double span_p95_us) {
-    if (!span_target_on || genlock_on) return level_us;
-    const double derived = span_derived_target_us(span_p95_us);
-    if (derived < 0) return level_us;
-    return std::max(level_us, derived);
+                                       bool genlock_on, double span_p95_us,
+                                       bool front_tear = false,
+                                       bool front_phase_on = false) {
+    double target = level_us;
+    if (span_target_on && !genlock_on && !front_tear) {
+        const double derived = span_derived_target_us(span_p95_us);
+        if (derived >= 0) target = std::max(target, derived);
+    }
+    if (front_tear && front_phase_on && !genlock_on)
+        target += kFrontPhaseOffsetUs;
+    return target;
 }
 
 }  // namespace display

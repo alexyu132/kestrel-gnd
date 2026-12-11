@@ -55,6 +55,11 @@ class PlaneScreen : public hal::FrameSink {
     // measured span p95 (display/span_target.hpp). Off is today's
     // target. Applies live; other screens ignore it.
     virtual void set_span_target(bool) {}
+    // Front Phase (Ar9311Screen only): TEAR front-buffer mode only,
+    // beam target +3.0 ms so strip 0 phases earlier and the pic
+    // margin centres near 0 (display/span_target.hpp). Off is
+    // today's target. Applies live; other screens ignore it.
+    virtual void set_front_phase(bool) {}
     // Race Mode's raise of the effective Slack Floor (us, 0 none) and
     // its Degraded Hold (seconds, 30 today): the user's Slack Floor
     // is a permission ceiling, the ladder may raise the effective

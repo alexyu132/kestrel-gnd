@@ -202,6 +202,37 @@ int main() {
               k6.base_ppm(), k6.diverged());
     }
 
+    // Trim decomposition (run 25): trim = base (crystal, +-300
+    // clamp) + drift (phase term, Fast cap 500). A persistent
+    // phase error under Fast Settle legitimately takes trim past
+    // +-300 (measured -367..-411, camera -120..-200) without base
+    // leaving the crystal clamp; clamp/cap hits are counted.
+    {
+        display::ClockLock k7(-160);
+        k7.set_fast_settle(true);
+        k7.set_beam_race(true);  // beam target 4000
+        // Slack median pinned 3.5 ms over target: err -3500 us,
+        // drift -210 ppm at Fast gain 0.06, trim toward -370.
+        for (int s = 0; s < 30; ++s) k7.update(s, 7500, 16667, true, 2);
+        CHECK(std::fabs(k7.base_ppm()) <= 300,
+              "base stays in crystal clamp (%.0f ppm)", k7.base_ppm());
+        CHECK(k7.drift_ppm() < -150,
+              "drift carries the phase error (%.0f ppm)", k7.drift_ppm());
+        CHECK(k7.trim_ppm() < -300,
+              "trim past -300 is base+drift, not crystal (%.0f ppm)", k7.trim_ppm());
+    }
+    {
+        // Wild medians hit the fit clamp and are counted; base
+        // itself never leaves +-300 (watchdog unchanged above).
+        display::ClockLock k8(0);
+        // Median ramping -400 us/s: raw fit +400 ppm, past the clamp.
+        for (int s = 0; s < 30; ++s)
+            k8.update(s, 15000 - 400.0 * s, 16667, true, 0);
+        CHECK(k8.fit_clamp_hits() > 0, "fit clamp hits counted (%u)", k8.fit_clamp_hits());
+        CHECK(std::fabs(k8.base_ppm()) <= 300,
+              "base clamped under wild medians (%.0f ppm)", k8.base_ppm());
+    }
+
     if (failures) std::printf("%d failure(s)\n", failures);
     else std::printf("clock_lock: all checks passed\n");
     return failures ? 1 : 0;

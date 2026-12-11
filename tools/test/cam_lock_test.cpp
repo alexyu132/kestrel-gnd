@@ -60,6 +60,16 @@ int main() {
         CHECK(s.shift(4000000, +800, 3000, P) == Action::Send);
         CHECK(s.anchor_air_us() == 1000001800LL);
     }
+    // Anchor-shift sign (run 25): a target RAISE captures earlier
+    // (negative anchor delta), a step down captures later, a lead
+    // drop captures later by the lead delta. The caller once passed
+    // the target delta itself, phasing strip 0 later on every raise.
+    CHECK(display::cam_lock_anchor_shift_us(6000, 4000, 2000, 2000) == -2000);
+    CHECK(display::cam_lock_anchor_shift_us(3000, 4000, 2000, 2000) == +1000);
+    CHECK(display::cam_lock_anchor_shift_us(4000, 4000, 2000, 1200) == +800);
+    CHECK(display::cam_lock_anchor_shift_us(7000, 4000, 2000, 1200) == -2200);
+    CHECK(display::cam_lock_anchor_shift_us(4000, 4000, 2000, 2000) == 0);
+
     // Fallback guard: not in band by 15 s -> Fallback, disengaged.
     {
         CamLockSender s;

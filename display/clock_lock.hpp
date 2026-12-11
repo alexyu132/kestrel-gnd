@@ -106,7 +106,7 @@ class ClockLock {
     ClockLock(const ClockLock& o)
         : c_(o.c_), trim_(o.trim_), base_(o.base_), have_(o.have_), estimated_(o.estimated_),
           last_t_(o.last_t_), last_slack_(o.last_slack_), phase_(o.phase_), integral_(o.integral_),
-          escape_dir_(o.escape_dir_), updates_(o.updates_), history_(o.history_), event_(o.event_), clamp_s_(o.clamp_s_), off_target_s_(o.off_target_s_), diverged_(o.diverged_) {
+          escape_dir_(o.escape_dir_), updates_(o.updates_), history_(o.history_), event_(o.event_), clamp_s_(o.clamp_s_), off_target_s_(o.off_target_s_), diverged_(o.diverged_), drift_ppm_(o.drift_ppm_), fit_clamp_hits_(o.fit_clamp_hits_), base_clamp_hits_(o.base_clamp_hits_), drift_cap_hits_(o.drift_cap_hits_) {
         beam_race_.store(o.beam_race_.load());
     }
     ClockLock& operator=(const ClockLock& o) {
@@ -125,6 +125,8 @@ class ClockLock {
         updates_ = o.updates_;
         history_ = o.history_;
         event_ = o.event_; clamp_s_ = o.clamp_s_; off_target_s_ = o.off_target_s_; diverged_ = o.diverged_;
+        drift_ppm_ = o.drift_ppm_; fit_clamp_hits_ = o.fit_clamp_hits_;
+        base_clamp_hits_ = o.base_clamp_hits_; drift_cap_hits_ = o.drift_cap_hits_;
         return *this;
     }
 
@@ -135,8 +137,9 @@ class ClockLock {
     // caller judges; phase-reliability design section 2.3). The
     // trim holds; phase/integral bookkeeping continues so the next
     // qualified fit is continuous. event_racing tags the ready
-    // event (1 strip-0, 0 whole-picture, -1 unknown): a change
-    // clears the fit window - never mix populations in one fit.
+    // event (1 strip-0 queued, 2 strip-0 decode-end in TEAR front
+    // mode, 0 whole-picture, -1 unknown): a change clears the fit
+    // window - never mix populations in one fit.
     double update(double t, double slack_us, double refresh_us,
                   bool qualified = true, int event_racing = -1) {
         if (have_ && (t - last_t_ > 3 || t <= last_t_)) reset();
@@ -200,12 +203,28 @@ class ClockLock {
             // raw, and rate-limit base_ movement to 10 ppm/s so one
             // noisy window cannot swing the estimate. The drift term
             // still corrects phase at up to max_drift on top.
-            const double fit = std::clamp(-fit_slope(), -300.0, 300.0);
+            // Trim decomposition (run 25, measured trim -367..-411 ppm
+            // with camera/base -120..-200 ppm under Fast Settle): the
+            // logged trim is base + drift, and only base is a crystal
+            // offset. base stays clamped +-300 - widening it would
+            // admit the fit's ~1000 ppm slope noise as a rate. Drift
+            // is the phase-correction term (gain * err, Fast cap
+            // 500 ppm): -411 with base -200 is drift -211, i.e. a
+            // persistent ~-3.5 ms phase error at Fast gain 0.06, not
+            // a crystal running -411. So the clamp is not widened;
+            // instead fit/base clamp hits and the live drift are
+            // counted and logged (screen-lock line), so the next log
+            // proves which term is large. The watchdog above is
+            // unchanged: base pinned at the clamp >20 s still resets.
+            const double raw_fit = -fit_slope();
+            if (raw_fit > 300.0 || raw_fit < -300.0) ++fit_clamp_hits_;
+            const double fit = std::clamp(raw_fit, -300.0, 300.0);
             if (!estimated_) {
                 base_ = trim_ + std::clamp(0.25 * (fit - trim_), -100.0, 100.0);
             } else {
                 base_ += std::clamp(0.05 * (fit - base_), -10.0, 10.0);
             }
+            if (base_ > 300.0 || base_ < -300.0) ++base_clamp_hits_;
             base_ = std::clamp(base_, -300.0, 300.0);
             estimated_ = true;
         }
@@ -235,6 +254,8 @@ class ClockLock {
         const double room = std::sqrt(2 * slew * std::fabs(err)) * 0.7;
         const double drift =
             std::copysign(std::min({max_drift, room, gain * std::fabs(err)}), err);
+        drift_ppm_ = drift;
+        if (std::fabs(drift) >= max_drift) ++drift_cap_hits_;
         const double want = clamp_trim((estimated_ ? base_ : trim_) + drift);
         const bool far = std::fabs(want - trim_) > c_.fine_band_ppm;
         const double step = (far ? slew : fine_slew) * dt;
@@ -315,6 +336,12 @@ class ClockLock {
     // worth keeping after a couple of minutes.
     unsigned updates() const { return updates_; }
     unsigned diverged() const { return diverged_; }  // watchdog resets so far
+    // Trim decomposition for the log (see the fit clamp comment):
+    // trim = base (crystal, +-300 clamp) + drift (phase term).
+    double drift_ppm() const { return drift_ppm_; }
+    unsigned fit_clamp_hits() const { return fit_clamp_hits_; }
+    unsigned base_clamp_hits() const { return base_clamp_hits_; }
+    unsigned drift_cap_hits() const { return drift_cap_hits_; }
 
   private:
     struct Sample { double t, q; };
@@ -335,6 +362,8 @@ class ClockLock {
     double last_t_ = 0, last_slack_ = 0, phase_ = 0, integral_ = 0;
     int escape_dir_ = 0;
     int event_ = -1; unsigned clamp_s_ = 0, off_target_s_ = 0, diverged_ = 0;
+    double drift_ppm_ = 0;
+    unsigned fit_clamp_hits_ = 0, base_clamp_hits_ = 0, drift_cap_hits_ = 0;
     unsigned updates_ = 0;
     std::deque<Sample> history_;
 };
