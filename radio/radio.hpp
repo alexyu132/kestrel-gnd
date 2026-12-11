@@ -96,7 +96,7 @@ enum CamField { CAM_EV = 1, CAM_SAT, CAM_CONTRAST, CAM_SHARPNESS,
                 // air side trims the camera VTS to the TDD frame.
                 CAM_TDD_PHASE,
                 // Ours: how far into each strip the air unit's encoder
-                // starts on it, per mille (0: off, else 550..850), sky cmd
+                // starts on it, per mille (0: off, else 400..850), sky cmd
                 // 0x46 - a kestrel-air that says earlyfrac=1. Sent when
                 // asked (VIDEO > Early Strip) and when its info first says
                 // it takes it; a change recreates the encoder channel.
@@ -145,7 +145,7 @@ struct State {
     int max_exp_us = 0;
     int antiflicker_hz = 0;        // Anti-Flicker: 50 or 60 Hz mains (0: off)
     int strips = 1;                // strips asked of the air unit (1: whole pictures)
-    int early_strip_frac = 650;    // per mille (0: off, else 550..850)
+    int early_strip_frac = 650;    // per mille (0: off, else 400..850)
     int ring_cap_ms = 0;           // the packet ring's age cap, ms (0: off, else 8 or 4)
     int race_mode = 0;             // Race Mode: 0 OFF, 1 AUTO, 2 RACE
     int race_rung = -1;            // the ladder's rung 0..2 (-1: OFF)
@@ -186,7 +186,7 @@ struct MaxBitrate { int kbps; };
 struct MaxExposure { int us; };        // 0: no cap
 struct AntiFlicker { int hz; };        // 50 or 60 Hz mains, 0: off
 struct Strips { int n; };              // 1: whole pictures, 2-4 strips
-struct EarlyStripFrac { int frac; };    // per mille (0: off, else 550..850)
+struct EarlyStripFrac { int frac; };    // per mille (0: off, else 400..850)
 struct RingCap { int ms; };             // the ring's age cap, ms (0: off, else 8 or 4)
 struct RaceMode { int mode; };          // Race Mode: 0 OFF, 1 AUTO, 2 RACE
 struct MaxBandwidth { int mhz; };      // 0: no cap
@@ -243,9 +243,9 @@ inline void normalize(Command& c) {
         a->hop = a->hop ? 1 : 0;
     } else if (auto* a = std::get_if<cmd::EarlyStripFrac>(&c)) {
         // The clamp mirrors the air side's (kestrel-air video_set_early_strip_frac):
-        // 0 is off, else 550..850 per mille.
+        // 0 is off, else 400..850 per mille.
         const int f = a->frac;
-        a->frac = f <= 0 ? 0 : f < 550 ? 550 : f > 850 ? 850 : f;
+        a->frac = f <= 0 ? 0 : f < 400 ? 400 : f > 850 ? 850 : f;
     } else if (auto* a = std::get_if<cmd::RaceMode>(&c)) {
         a->mode = a->mode == 1 || a->mode == 2 ? a->mode : 0;
     } else if (auto* a = std::get_if<cmd::RingCap>(&c)) {
