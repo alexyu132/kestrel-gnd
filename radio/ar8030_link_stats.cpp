@@ -139,6 +139,7 @@ void Ar8030Link::publish_link_stats() {
         st.gains_cur  = info.self.gain_a;
         st.gains_max  = info.self.gain_b;
         st.fec_error = info.self.ldpc_num_err_ratio / 10000.0f;
+        race_fec_x10000_.store(info.self.ldpc_num_err_ratio);
         st.fec_total = info.self.ldpc_tlv_err_ratio / 10000.0f;
         st.active     = true;
     } else if (keep(0)) {
@@ -438,6 +439,7 @@ void Ar8030Link::stats_run() {
         // radio's answer - a lost one held the next picture for a second.
         if (!native_sdio_) poll_ap_time();
         poll_resends();
+        race_housekeeping();   // 100 ms score/ladder (OFF: returns at once)
         lk.lock();
         stats_cv.wait_for(lk, std::chrono::milliseconds(35), [this] { return stats_stop; });
     }

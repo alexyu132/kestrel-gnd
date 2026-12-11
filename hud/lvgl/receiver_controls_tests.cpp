@@ -20,7 +20,7 @@ struct Camera : Fake<air::Camera,air::CameraState> {
     Ticket set(air::CameraField f,int v) override { field=f; return request(v); }
     Ticket set_mode(int v) override { return request(v); }
 };
-struct Encoder : Fake<air::Encoder,air::EncoderState> { Ticket set_max_bitrate(int v) override { return request(v); } Ticket set_max_exposure(int v) override { return request(v); } Ticket set_antiflicker(int v) override { return request(v); } Ticket set_strips(int v) override { return request(v); } Ticket set_early_strip_frac(int v) override { return request(v); } Ticket set_ring_cap(int v) override { return request(v); } };
+struct Encoder : Fake<air::Encoder,air::EncoderState> { Ticket set_max_bitrate(int v) override { return request(v); } Ticket set_max_exposure(int v) override { return request(v); } Ticket set_antiflicker(int v) override { return request(v); } Ticket set_strips(int v) override { return request(v); } Ticket set_early_strip_frac(int v) override { return request(v); } Ticket set_ring_cap(int v) override { return request(v); } Ticket set_race_mode(int v) override { return request(v); } };
 struct Air : Fake<air::Radio,air::RadioState> { bool take_resend(air::Resend&) override {return false;} uint64_t resends_dropped() const override {return 0;} Ticket set_tx_power(int v) override { return request(v); } };
 struct Unit : Fake<air::Unit,air::UnitState> {
     Ticket set_standby(bool v) override { return request(v); }
@@ -144,12 +144,12 @@ int main() {
             check(exp.enabled && exp.choices.size()==9 && exp.choices[3].value==4000 && exp.choices[8].label=="OFF",
                   "Max Exposure offers 1 to 10 ms and OFF");
             const auto rows2=model.rows(now);
-            check(rows2[2].id=="Strips" && rows2[3].id=="Max Exposure" && rows2[3].value=="4 ms" && rows2[3].editable,
+            check(rows2[2].id=="Strips" && rows2[3].id=="Race Mode" && rows2[4].id=="Max Exposure" && rows2[4].value=="4 ms" && rows2[4].editable,
                   "Max Exposure follows Strips and shows the cap");
             controls.apply("Max Exposure",2000,now);
             check(encoder.calls==1 && encoder.last==2000,"Max Exposure asks the encoder for the cap in us");
             encoder.calls=0; unit.value.features=air::kFeatMaxExp; ++unit.revision; controls.update(state,now);
-            check(model.rows(now)[2].id=="Max Exposure","Max Exposure follows Max Bitrate without Strips");
+            check(model.rows(now)[2].id=="Race Mode" && model.rows(now)[3].id=="Max Exposure","Race Mode always listed, Max Exposure follows it");
             unit.value.features=0; ++unit.revision; controls.update(state,now);
             check(!state.controls.count("Max Exposure"),"Max Exposure goes when maxexp does");
             // Early Strip: listed only where the air unit takes it live
@@ -161,7 +161,7 @@ int main() {
             check(frac.enabled && frac.choices.size()==8 && frac.choices[0].label=="OFF" && frac.choices[3].value==650 && frac.choices[7].label=="85%",
                   "Early Strip offers OFF/55-85% where the air unit takes it");
             const auto rows3=model.rows(now);
-            check(rows3[2].id=="Strips" && rows3[3].id=="Early Strip" && rows3[3].value=="65%" && rows3[4].id=="Max Exposure" && rows3[3].editable,
+            check(rows3[2].id=="Strips" && rows3[3].id=="Early Strip" && rows3[3].value=="65%" && rows3[4].id=="Race Mode" && rows3[5].id=="Max Exposure" && rows3[3].editable,
                   "Early Strip follows Strips and shows the fraction");
             controls.apply("Early Strip",750,now);
             check(encoder.calls==1 && encoder.last==750,"Early Strip asks the encoder for the fraction in per mille");
@@ -174,7 +174,7 @@ int main() {
             check(cap.enabled && cap.choices.size()==3 && cap.choices[0].label=="OFF" && cap.choices[1].value==8 && cap.choices[2].value==4,
                   "Ring Cap offers OFF/8 ms/4 ms where the air unit takes it");
             const auto rows_cap=model.rows(now);
-            check(rows_cap[3].id=="Early Strip" && rows_cap[4].id=="Ring Cap" && rows_cap[4].value=="8 ms" && rows_cap[5].id=="Max Exposure" && rows_cap[4].editable,
+            check(rows_cap[3].id=="Early Strip" && rows_cap[4].id=="Ring Cap" && rows_cap[4].value=="8 ms" && rows_cap[5].id=="Race Mode" && rows_cap[6].id=="Max Exposure" && rows_cap[4].editable,
                   "Ring Cap follows Early Strip and shows the cap");
             encoder.calls=0;
             controls.apply("Ring Cap",4,now);
@@ -194,12 +194,12 @@ int main() {
                   af.choices[1].value==50 && af.choices[1].label=="50 Hz" &&
                   af.choices[2].value==60 && af.choices[2].label=="60 Hz","Anti-Flicker offers OFF, 50 Hz and 60 Hz");
             const auto rows4=model.rows(now);
-            check(rows4[2].id=="Max Exposure" && rows4[3].id=="Anti-Flicker" && rows4[3].value=="50 Hz" && rows4[3].editable,
+            check(rows4[2].id=="Race Mode" && rows4[3].id=="Max Exposure" && rows4[4].id=="Anti-Flicker" && rows4[4].value=="50 Hz" && rows4[4].editable,
                   "Anti-Flicker follows Max Exposure and shows the frequency");
             controls.apply("Anti-Flicker",60,now);
             check(encoder.calls==1 && encoder.last==60,"Anti-Flicker asks the encoder for the frequency in Hz");
             encoder.calls=0; unit.value.features=air::kFeatAntiFlicker; ++unit.revision; controls.update(state,now);
-            check(model.rows(now)[2].id=="Anti-Flicker","Anti-Flicker follows Max Bitrate without the others");
+            check(model.rows(now)[3].id=="Anti-Flicker","Anti-Flicker follows Race Mode without the others");
             unit.value.features=0; ++unit.revision; controls.update(state,now);
             check(!state.controls.count("Anti-Flicker"),"Anti-Flicker goes when antiflicker does");
         }
@@ -308,16 +308,16 @@ int main() {
         check(rejected,"Uncalibrated Kelvin presets are not offered on P1");
         camera.value.ev_x10=-7;camera.value.awb=-1;++camera.revision;
         controls.update(state,now);
-        model.menu_open=true;model.side=1;model.tab=0;model.selected=3;model.stage=MenuStage::Browse;
+        model.menu_open=true;model.side=1;model.tab=0;model.selected=4;model.stage=MenuStage::Browse;
         controller.apply_receiver=[&](const std::string& id,int v){return controls.apply(id,v,monotonic_us());};
         // No Scene row where the air unit has none: EV follows Rotate.
-        check(model.rows(now)[3].id=="EV" && model.rows(now)[3].value=="-0.7" && model.rows(now)[4].value=="Lock current",
+        check(model.rows(now)[4].id=="EV" && model.rows(now)[4].value=="-0.7" && model.rows(now)[5].value=="Lock current",
               "Camera readback updates EV and signed WB lock");
         controller.key(Key::Enter);controller.key(Key::Down);controller.key(Key::Enter);
         check(camera.field==air::CameraField::EV && camera.last==-3,"Next edit starts from reported EV");
-        check(model.rows(now)[3].value=="-0.7","Request alone must not claim application");
+        check(model.rows(now)[4].value=="-0.7","Request alone must not claim application");
         camera.value.ev_x10=-3;++camera.revision;controls.update(state,now);
-        check(model.rows(now)[3].value=="-0.3","Applied camera report completes edit");
+        check(model.rows(now)[4].value=="-0.3","Applied camera report completes edit");
         cam_ctrl("not_ev,wb_lock_extra");
         check(!state.controls.at("EV").enabled && !state.controls.at("White Balance").enabled,"Capability tokens require an exact match");
         cam_ctrl("rotate,ev,wb,wb_lock,sat,contrast,sharpness,3dnr");

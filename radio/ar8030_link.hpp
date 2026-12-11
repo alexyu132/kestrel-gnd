@@ -30,6 +30,7 @@
 #include "base/slice_times.hpp"
 #include "radio/frame_clock.hpp"
 #include "radio/ar8030_sky.hpp"
+#include "radio/race_mode.hpp"
 
 // Direct AR8030 video source.
 //
@@ -270,6 +271,47 @@ class Ar8030Link : public radio::Link, private radio::VideoOut::Source {
         std::atomic<bool> air_takes_cam_lock_{false};     // written by the info, read by apply()
         std::atomic<uint32_t> cam_lock_period_q8_{0};
         std::atomic<uint32_t> cam_lock_anchor_low_{0};
+        // Race Mode (radio/race_mode.hpp): the saved selection, the
+        // ladder's rung and score as last ticked (stats thread), and
+        // whether the air unit says race=1. Actuation happens only
+        // with race=1: without it the ladder still scores/logs where
+        // the counters exist, but nothing is sent and no cap moves -
+        // never actuate blind. OFF: the ladder is not ticked at all.
+        std::atomic<int> race_mode_{0};        // 0 OFF, 1 AUTO, 2 RACE
+        std::atomic<int> race_rung_{-1};       // 0..2, -1 OFF
+        std::atomic<int> race_score_{-1};      // fast score 0..100, -1 none
+        std::atomic<bool> air_takes_race_{false};
+        // Fire-and-forget rung send parked for the radio thread (the
+        // sky sequence counter is its alone): -2 none, 0..2 rung,
+        // 255 off. Set on rung/mode/link changes and at 1 Hz refresh.
+        std::atomic<int> race_send_{-2};
+        // R2's width cap, once R2 has held ~500 ms (narrowing last);
+        // widening waits for the up-step/OFF. Stats thread writes.
+        std::atomic<bool> race_width_cap_{false};
+        bool race_active() const { return race_mode_.load() != 0 && air_takes_race_.load(); }
+        int race_eff_profile() const { return race_active() ? 0 : link_profile.load(); }
+        int race_eff_max_mcs() const {
+            const int m = max_mcs.load();
+            return race_active() && race_rung_.load() == 2 ? (m < 0 ? 6 : std::min(m, 6)) : m;
+        }
+        int race_eff_max_bw() const {
+            const int m = max_bw_mhz.load();
+            return race_active() && race_width_cap_.load() ? std::min(m == 0 ? 40 : m, 20) : m;
+        }
+        void race_housekeeping();   // stats thread: score, ladder, logs
+        void race_send_pending();   // radio thread: the parked rung frame
+        // Stats-thread ladder state (race_housekeeping alone).
+        race::Ladder race_ladder_;
+        uint32_t race_prev_blocks_ = 0, race_prev_known_ = 0, race_prev_stalls_ = 0;
+        bool race_prev_valid_ = false;
+        int race_ladder_mode_ = -1;             // mode the ladder was set to
+        bool race_was_linked_ = false;
+        uint64_t race_tick_ms_ = 0, race_log_ms_ = 0, race_refresh_ms_ = 0;
+        uint64_t race_r2_since_ms_ = 0;
+        bool race_rec_warned_ = false;
+        std::atomic<int> race_fec_x10000_{0};   // held LDPC error ratio
+        std::atomic<int> race_snr_x10_{0};      // q_words mean SNR, dB x10
+        std::atomic<int> race_mcs_label_{-99};  // q_words newest MCS label
         int air_link_profile() const {
             return radio_fw.load() == 1 ? link_profile.load() : 1;
         }

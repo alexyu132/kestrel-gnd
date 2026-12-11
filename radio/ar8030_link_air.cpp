@@ -334,7 +334,7 @@ void Ar8030Link::send_air_handshake(bool link_up) {
         std::vector<std::vector<uint8_t>> ka;
         if (max_kbps > 0) ka.push_back(sky_proto.build_u32(sky::CMD_KA_MAX_BITRATE, (uint32_t)max_kbps));
         if (feat & kAirFeatMaxBw)
-            ka.push_back(sky_proto.build_u8(sky::CMD_KA_MAX_BW, (uint8_t)(max_bw_mhz.load() == 0 ? 40 : max_bw_mhz.load())));
+            ka.push_back(sky_proto.build_u8(sky::CMD_KA_MAX_BW, (uint8_t)(race_eff_max_bw() == 0 ? 40 : race_eff_max_bw())));
         ka.push_back(sky_proto.build_u8(sky::CMD_KA_LOGS, air_logs ? 1 : 0));
         for (const auto& f : ka) {
             const int w = bb_socket_write(ctrl_sockfd, f.data(), (uint32_t)f.size(), 500);
@@ -1140,6 +1140,23 @@ void Ar8030Link::note_air_info(const uint8_t *pl, size_t n) {
             if (e.first == "camlock" && e.second == "1") cl = true;
         if (cl != air_takes_cam_lock_) air_takes_cam_lock_ = cl;
     }
+    // Race Mode (race=1): likewise a bool of its own. On first sight
+    // the current rung is parked for the radio thread and the caps
+    // re-sent, so a relink/air restart actuates without the menu.
+    {
+        bool rc = false;
+        for (const auto &e : kv)
+            if (e.first == "race" && e.second == "1") rc = true;
+        if (rc != air_takes_race_) {
+            air_takes_race_ = rc;
+            model_.update_unit([&](air::UnitState &a) { a.race = rc; });
+            if (rc && race_mode_.load() != 0 && race_rung_.load() >= 0) {
+                race_send_ = race_rung_.load();
+                caps_now(true);
+            }
+            if (!rc) { race_width_cap_ = false; caps_now(true); }
+        }
+    }
     // Link Profile for the air radio (retxcap=1): likewise a bool of its
     // own. The saved selection is sent when its info first says it takes
     // it, so a relink restores it without the menu being touched. No menu
@@ -1186,6 +1203,8 @@ void Ar8030Link::note_air_info(const uint8_t *pl, size_t n) {
                 if (air_takes_tdd_phase_) request_setting(CAM_TDD_PHASE, tdd_phase.load());
                 if (air_takes_ring_cap_) request_setting(CAM_RING_CAP, ring_cap_ms.load());
                 if (air_takes_retx_cap_) request_setting(CAM_LINK_PROFILE, air_link_profile());
+                if (air_takes_race_ && race_mode_.load() != 0 && race_rung_.load() >= 0)
+                    race_send_ = race_rung_.load();
             }
             air_run_ = it->second;
         } else { ++it; continue; }
@@ -1316,7 +1335,7 @@ void Ar8030Link::note_air_announce(bool ka, uint8_t proto, uint8_t feat) {
             printf("ar8030: its own settings went in the handshake\n");
         } else {
             if (max_kbps > 0) request_setting(CAM_MAX_KBPS, max_kbps);
-            if (feat & kAirFeatMaxBw) request_setting(CAM_MAX_BW, max_bw_mhz.load() == 0 ? 40 : max_bw_mhz.load());
+            if (feat & kAirFeatMaxBw) request_setting(CAM_MAX_BW, race_eff_max_bw() == 0 ? 40 : race_eff_max_bw());
             // Off too: an air unit that kept running since an on is still logging.
             request_setting(CAM_AIR_LOGS, air_logs ? 1 : 0);
         }
@@ -1351,8 +1370,8 @@ void Ar8030Link::send_caps() {
         if (t - tried >= 2000) {
             tried = t;
             const bool live = (req & 1) != 0;
-            const int mhz = max_bw_mhz;
-            int rc_bw = 1, rc_mcs = 1, rc_st = 1, rc_lp = 1, rc_bwa = 1;   // 1: not sent
+            const int mhz = race_eff_max_bw();
+            int rc_bw = 1, rc_mcs = 1, rc_st = 1, rc_lp = 1, rc_bwa = 1, rc_rtx = 1;   // 1: not sent
             if (mhz > 0 || live) {
                 const uint8_t gear = mhz == 0 || mhz >= 40 ? 5 : mhz >= 20 ? 4 : mhz >= 10 ? 3 : 2;
                 bb_set_bandwidth_t p;
@@ -1367,7 +1386,8 @@ void Ar8030Link::send_caps() {
                 // AUTO goes too (0xff, no cap): the radio keeps a cap until
                 // told otherwise, so one chosen before (a goggle restart, or a
                 // radio not restarted since) would hold under AUTO.
-                const uint8_t cap = max_mcs < 0 ? 0xff : (uint8_t)(int8_t)max_mcs;
+                const int eff_mcs = race_eff_max_mcs();
+                const uint8_t cap = eff_mcs < 0 ? 0xff : (uint8_t)(int8_t)eff_mcs;
                 rc_mcs = arlink_request(0x0c5a0036, &cap, 1, nullptr, 0, &got, 500);
             }
             // RADIO > Link Profile: the profile's index in the radio config
@@ -1375,7 +1395,7 @@ void Ar8030Link::send_caps() {
             // reply is the one in use and how many the config has.
             uint8_t lp_reply[2] = {0, 0};
             {
-                const uint8_t lp = (uint8_t)link_profile.load();
+                const uint8_t lp = (uint8_t)race_eff_profile();
                 rc_lp = arlink_request(0x0c5a0038, &lp, 1, lp_reply, sizeof lp_reply, &got, 500);
             }
             if (steady || live) {
@@ -1391,13 +1411,31 @@ void Ar8030Link::send_caps() {
                 const uint8_t bwa = bw_auto ? 1 : 0;
                 rc_bwa = arlink_request(0x0c5a0039, &bwa, 1, bwa_reply, sizeof bwa_reply, &got, 500);
             }
+            // Race Mode's resend cap (request 0x0c5a003a): the rung's
+            // cap/off while race actuates, cleared otherwise so the
+            // manual Link Profile's cap stands exactly as today. Sent
+            // at every caps pass (link-up included): a stale override
+            // from a previous session must not outlive OFF.
+            {
+                uint8_t rtx[2];
+                if (race_active() && race_rung_.load() >= 0) {
+                    const auto& a = race::kRungs[race_rung_.load()];
+                    rtx[0] = (uint8_t)a.retx_cap_frames;
+                    rtx[1] = (uint8_t)a.retx_off_frames;
+                } else { rtx[0] = 0xff; rtx[1] = 0; }
+                uint8_t rtx_reply[3] = {0, 0, 0};
+                rc_rtx = arlink_request(0x0c5a003a, rtx, 2, rtx_reply, sizeof rtx_reply, &got, 500);
+                if (rc_rtx == 0 && race_active())
+                    printf("ar8030: race retx cap %u/off %u in use (override %u)\n",
+                           rtx_reply[0], rtx_reply[1], rtx_reply[2]);
+            }
             auto rc = [](int r) { return r == 1 ? std::string("not sent") : std::to_string(r); };
             static const char* const kProfile[] = { "low latency", "balanced", "quality" };
             if (rc_bw != 1 || rc_mcs != 1 || rc_st != 1 || rc_lp != 1 || rc_bwa != 1)
             printf("ar8030: caps: %s (SET 22 -> %s), MCS %s (-> %s), steady latency %s (-> %s), link profile %s (-> %s, %u of %u in use), auto bandwidth %s (-> %s, in use %u)\n",
                    mhz ? ("up to " + std::to_string(mhz) + " MHz").c_str() : "AUTO", rc(rc_bw).c_str(),
-                   max_mcs < 0 ? "AUTO" : std::to_string(max_mcs).c_str(), rc(rc_mcs).c_str(),
-                   steady ? "on" : "off", rc(rc_st).c_str(), kProfile[link_profile.load() % 3], rc(rc_lp).c_str(),
+                   race_eff_max_mcs() < 0 ? "AUTO" : std::to_string(race_eff_max_mcs()).c_str(), rc(rc_mcs).c_str(),
+                   steady ? "on" : "off", rc(rc_st).c_str(), kProfile[race_eff_profile() % 3], rc(rc_lp).c_str(),
                    (unsigned)lp_reply[0], (unsigned)lp_reply[1],
                    bw_auto ? "AUTO" : "off", rc(rc_bwa).c_str(), (unsigned)bwa_reply[0]);
             auto taken = [](int r) { return r == 0 || r == 1 || r == -95; };
@@ -1405,7 +1443,7 @@ void Ar8030Link::send_caps() {
             // moved on), and the menu's bit goes only if none came.
             // A config without profiles has one: index 1 is refused (-22),
             // and the radio runs on that one - taken, as an old radio's -95.
-            if (taken(rc_bw) && taken(rc_mcs) && taken(rc_st) && taken(rc_bwa) && (taken(rc_lp) || rc_lp == -22)) {
+            if (taken(rc_bw) && taken(rc_mcs) && taken(rc_st) && taken(rc_bwa) && taken(rc_rtx) && (taken(rc_lp) || rc_lp == -22)) {
                 caps_sent_ = req >> 1;
                 unsigned r = req;
                 caps_req_.compare_exchange_strong(r, req & ~1u);
@@ -1420,4 +1458,121 @@ void Ar8030Link::request_air_idr() {
     std::vector<uint8_t> f = sky_proto.build_u8(sky::CMD_ENABLE_IDR, 1);
     int w = bb_socket_write(ctrl_sockfd, f.data(), (uint32_t)f.size(), 200);
     printf("ar8030: asked the air unit for a keyframe (seq=0x%02X) -> %d\n", f[3], w);
+}
+
+// Race Mode (radio/race_mode.hpp): the score and ladder on the stats
+// thread, the rung frame on the radio thread. OFF returns at once -
+// no tick, no send, no cap touched: today's behaviour exactly.
+void Ar8030Link::race_send_pending() {
+    const int v = race_send_.exchange(-2);
+    if (v == -2) return;
+    if (ctrl_sockfd < 0 || link_state_.load() != 2 || !air_takes_race_) return;
+    const std::vector<uint8_t> f = sky_proto.build_u8(sky::CMD_KA_RACE, (uint8_t)v);
+    const int w = bb_socket_write(ctrl_sockfd, f.data(), (uint32_t)f.size(), 200);
+    static int last_sent = -2;
+    if (v != last_sent) {
+        printf("ar8030: race rung %s sent (cmd 0x4c) -> %d\n",
+               v == 255 ? "off" : std::to_string(v).c_str(), w);
+        last_sent = v;
+    }
+}
+
+void Ar8030Link::race_housekeeping() {
+    const uint64_t t = now_ms();
+    if (t - race_tick_ms_ < 100) return;
+    race_tick_ms_ = t;
+    const int mode = race_mode_.load();
+    if (mode == 0) {
+        if (race_ladder_mode_ != 0) {
+            race_ladder_.set_mode(race::Mode::Off, t);
+            race_ladder_mode_ = 0;
+            race_prev_valid_ = false;
+            race_was_linked_ = false;
+        }
+        return;
+    }
+    const bool linked = link_state_.load() == 2;
+    auto actuate = [&](const race::Ladder::Event& e) {
+        race_rung_ = race_ladder_.rung();
+        if (race_ladder_.rung() != 2 && race_width_cap_.exchange(false)) {
+            request_setting(CAM_MAX_BW, race_eff_max_bw() == 0 || race_eff_max_bw() >= 40 ? 40 : 20);
+        }
+        if (race_ladder_.rung() == 2 && !race_r2_since_ms_) race_r2_since_ms_ = t;
+        if (race_ladder_.rung() != 2) race_r2_since_ms_ = 0;
+        if (e.changed)
+            printf("ar8030: race R%d -> R%d (%s, score %.0f slow %.0f, resent %.1f%% stall %.1f%%)%s\n",
+                   e.from, e.to, e.why, race_ladder_.fast_score(), race_ladder_.slow_score(),
+                   race_ladder_.resent_rate() * 100, race_ladder_.stall_rate() * 100,
+                   air_takes_race_ ? "" : " [air unit does not take race: not actuated]");
+        if (air_takes_race_ && race_ladder_.rung() >= 0) race_send_ = race_ladder_.rung();
+        caps_now(true);
+    };
+    if (mode != race_ladder_mode_) {
+        race_ladder_mode_ = mode;
+        race_prev_valid_ = false;
+        actuate(race_ladder_.set_mode(mode == 2 ? race::Mode::Race : race::Mode::Auto, t));
+    }
+    if (linked && !race_was_linked_) {
+        race_prev_valid_ = false;
+        actuate(race_ladder_.link_up(t));
+    }
+    race_was_linked_ = linked;
+    // The 100 ms sample: counter deltas since the last tick. A reset
+    // (radio restart, link re-form) invalidates one tick, never a
+    // negative delta read as collapse.
+    race::Sample s;
+    const uint32_t blocks = rs_blocks_.load(), known = rs_known_.load(), stalls = rs_stalls_.load();
+    if (linked && radio_fw == 1 && resend_known_.load() && race_prev_valid_ &&
+        known >= race_prev_known_ && blocks >= race_prev_blocks_ && stalls >= race_prev_stalls_) {
+        s.valid = true;
+        s.d_resent = blocks - race_prev_blocks_;
+        s.d_known = known - race_prev_known_;
+        s.d_stall = stalls - race_prev_stalls_;
+        s.fec_error = race_fec_x10000_.load() / 10000.0;
+        const int label = race_mcs_label_.load();
+        s.margin_db = label > -90 ? race::margin_db(race_snr_x10_.load() / 10.0, label) : 99;
+    }
+    race_prev_blocks_ = blocks; race_prev_known_ = known; race_prev_stalls_ = stalls;
+    race_prev_valid_ = linked && radio_fw == 1 && resend_known_.load();
+    static uint64_t last_valid_ms = 0;
+    if (s.valid && s.d_known) last_valid_ms = t;
+    const auto e = race_ladder_.tick(s, linked, t);
+    race_rung_ = race_ladder_.rung();
+    race_score_ = last_valid_ms && t - last_valid_ms <= 1000
+        ? (int)(race_ladder_.fast_score() + 0.5) : -1;
+    if (e.changed) actuate(e);
+    // R2 width cap after ~500 ms sustained (narrowing last; a brief
+    // R2 touch must not re-form the link).
+    if (race_active() && race_ladder_.rung() == 2 && race_r2_since_ms_ &&
+        t - race_r2_since_ms_ >= 500 && !race_width_cap_.load()) {
+        race_width_cap_ = true;
+        printf("ar8030: race R2 held - width cap 20 MHz (manual %d)\n", max_bw_mhz.load());
+        request_setting(CAM_MAX_BW, 20);
+        caps_now(true);
+    }
+    // 1 Hz refresh: the air unit lets go after 5 s of silence.
+    if (race_active() && linked && t - race_refresh_ms_ >= 1000) {
+        race_refresh_ms_ = t;
+        race_send_ = race_ladder_.rung();
+    }
+    // DVR whole-picture recording kills strips/beam racing: warn,
+    // never force the recording mode (design).
+    if (rec_stream_.load() && !race_rec_warned_) {
+        race_rec_warned_ = true;
+        printf("ar8030: race mode with a whole-picture DVR recording: strips and beam racing are off while it runs (share/ring/caps still apply) - strip-tracks recording keeps them\n");
+    } else if (!rec_stream_.load()) {
+        race_rec_warned_ = false;
+    }
+    if (t - race_log_ms_ >= 5000) {
+        race_log_ms_ = t;
+        const int rung = race_ladder_.rung();
+        printf("ar8030: race %s R%d score %d slow %.0f resent %.1f%% stall %.1f%% fec %.1f%% snr %.1f margin %.1f profile %d mcs %d bw %d air %s rec %s\n",
+               mode == 2 ? "RACE" : "AUTO", rung, race_score_.load(), race_ladder_.slow_score(),
+               race_ladder_.resent_rate() * 100, race_ladder_.stall_rate() * 100,
+               race_fec_x10000_.load() / 100.0, race_snr_x10_.load() / 10.0,
+               race_mcs_label_.load() > -90
+                   ? race::margin_db(race_snr_x10_.load() / 10.0, race_mcs_label_.load()) : 99.0,
+               race_eff_profile(), race_eff_max_mcs(), race_eff_max_bw(),
+               air_takes_race_ ? "race=1" : "no-race", rec_stream_.load() ? "whole" : "off");
+    }
 }

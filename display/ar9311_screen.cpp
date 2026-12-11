@@ -370,6 +370,19 @@ class Ar9311Screen final : public PlaneScreen {
     // the walk and syncs the level. Lowering it drops nothing - it
     // only permits future step-downs.
     std::atomic<double> slack_floor_us_{display::kSlackFloorDefaultUs};
+    // Race Mode's raise (0 none, 4000 at R1/R2): the effective floor
+    // is the higher of the user's and the ladder's. The user value
+    // is a permission ceiling - race never lowers below it, and at
+    // R0/OFF the raise is 0 so the user's floor stands exactly.
+    std::atomic<double> race_slack_raise_us_{0};
+    double eff_slack_floor_us() const {
+        return std::max(slack_floor_us_.load(), race_slack_raise_us_.load());
+    }
+    // Degraded Hold seconds (30 today; Race Mode R2 asks 5, design
+    // prerequisite: the ladder, not a 30 s suspension, should own
+    // weak-signal behaviour). Applies to the next trip, never
+    // retroactively; restore grace stays 10 s.
+    std::atomic<int> degraded_hold_s_{30};
     // A live-target raise the menu thread already applied (floor raise
     // or genlock on), for the walk's level to sync to at its next
     // tick (display/slack_floor.hpp raise_to). Remembered, not
@@ -732,7 +745,7 @@ class Ar9311Screen final : public PlaneScreen {
             tick.refused = degrade_refused_;
             tick.median_us = median;
             tick.p01_us = p01_us;
-            tick.floor_us = slack_floor_us_.load();
+            tick.floor_us = eff_slack_floor_us();
             tick.genlock_on = genlock_.load();
             // Camera Lock acquiring: floor step-downs pause until it
             // settles (a step shifts the grid anchor); settled, steps
@@ -787,10 +800,10 @@ class Ar9311Screen final : public PlaneScreen {
             // picture ready times are a different distribution.
             if (const double pending = slack_raise_pending_us_.exchange(0))
                 slack_floor_.raise_to(pending);
-            slack_floor_.suspended(slack_floor_us_.load(), genlock_.load());
+            slack_floor_.suspended(eff_slack_floor_us(), genlock_.load());
             slack_p01_samples_.clear();
             const double min_level = display::SlackFloor::min_level_us(
-                slack_floor_us_.load(), genlock_.load());
+                eff_slack_floor_us(), genlock_.load());
             if (clock_lock_.beam_target_us() < min_level)
                 clock_lock_.set_beam_target_us(slack_floor_.level_us());
         }
@@ -1059,10 +1072,11 @@ class Ar9311Screen final : public PlaneScreen {
         if (beam_race_ && now >= degrade_grace_until_us_.load()) {
             if (!beam_degraded_ && (degrade_torn_ > 2 || degrade_refused_ > 1)) {
                 beam_degraded_.store(true);
-                degrade_until_us_ = now + 30000000;
+                const int hold_s = degraded_hold_s_.load();
+                degrade_until_us_ = now + (uint64_t)hold_s * 1000000ULL;
                 clock_lock_.set_beam_race(false);
-                printf("display: beam racing degraded for 30 s (torn %u refused %u in 1 s) - whole-picture timing\n",
-                       degrade_torn_, degrade_refused_);
+                printf("display: beam racing degraded for %d s (torn %u refused %u in 1 s) - whole-picture timing\n",
+                       hold_s, degrade_torn_, degrade_refused_);
             } else if (beam_degraded_ && now >= degrade_until_us_) {
                 beam_degraded_.store(false);
                 degrade_grace_until_us_.store(now + 10000000);
@@ -1459,6 +1473,7 @@ class Ar9311Screen final : public PlaneScreen {
                 held_.push_back(frame);
                 while (held_.size() > 1) { held_.pop_front(); ++held_dropped_; }
             }
+            const uint64_t frame_pts = frame->pts;   // before the move: frame is null after it
             latest_ = std::move(frame);
             latest_taken_ = false;
             // The lock follows the event the deadline is set from: the first
@@ -1466,7 +1481,7 @@ class Ar9311Screen final : public PlaneScreen {
             if (clock_lock_on_ && ready_us_.size() < 1024 && early == racing_live()) {
                 const uint64_t ready = clock_us();
                 ready_us_.push_back(ready);
-                ready_pairs_.push_back({frame->pts, ready});
+                ready_pairs_.push_back({frame_pts, ready});
             }
         }
         wake_.notify_all();
@@ -1562,6 +1577,24 @@ class Ar9311Screen final : public PlaneScreen {
             printf("display: slack floor %.1f ms%s\n", us / 1000.0,
                    us == 4000 ? " (today's behaviour)" : " (steps below 4 ms must be earned)");
         }
+    }
+    void set_race_slack_raise_us(int us) override {
+        const double raise = us == 4000 ? 4000.0 : 0.0;
+        if (raise == race_slack_raise_us_.exchange(raise)) return;
+        const double eff = eff_slack_floor_us();
+        const double beam = clock_lock_.beam_target_us();
+        if (beam < eff) {
+            clock_lock_.set_beam_target_us(eff);
+            note_slack_raise(eff);
+        }
+        printf("display: race slack raise %.1f ms (effective floor %.1f ms)\n",
+               raise / 1000.0, eff / 1000.0);
+    }
+    void set_degraded_hold_s(int s) override {
+        const int hold = s == 5 ? 5 : 30;
+        if (hold == degraded_hold_s_.exchange(hold)) return;
+        printf("display: degraded hold %d s%s\n", hold,
+               hold == 30 ? " (today's behaviour)" : " (Race Mode R2)");
     }
     void set_genlock(bool on) override {
         if (on == genlock_) return;

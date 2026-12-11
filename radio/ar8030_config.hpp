@@ -64,6 +64,7 @@ struct Ar8030Config {
     int strips = 2;                  // ar8030_strips: strips asked of an air unit that has them (1: whole pictures)
     int early_strip_frac = 650;      // ar8030_early_strip_frac: per mille, sent once its info says earlyfrac=1
     int ring_cap_ms = 0;             // ar8030_ring_cap_ms: the ring's age cap, sent once its info says ringcap=1
+    int race_mode = 0;               // ar8030_race_mode: 0 OFF, 1 AUTO, 2 RACE (radio/race_mode.hpp)
     int tdd_phase = 0;               // tdd_phase: N3 on/off, sent once its info says tddphase=1
     bool air_logs = false;           // hud_debug: the air unit's flight logs, sent at link-up
     // Pictures decoded from their first slice (Vdec::stream_supported): on

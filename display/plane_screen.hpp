@@ -51,6 +51,14 @@ class PlaneScreen : public hal::FrameSink {
     // or 2000 (display/slack_floor.hpp). Applies live; other screens
     // ignore it.
     virtual void set_slack_floor_us(int) {}
+    // Race Mode's raise of the effective Slack Floor (us, 0 none) and
+    // its Degraded Hold (seconds, 30 today): the user's Slack Floor
+    // is a permission ceiling, the ladder may raise the effective
+    // floor at R1/R2 and shorten the degraded hold at R2. Raising
+    // lifts the live target at once; lowering only permits future
+    // earned step-downs. Other screens ignore both.
+    virtual void set_race_slack_raise_us(int) {}
+    virtual void set_degraded_hold_s(int) {}
     // Genlock (Ar9311Screen only): the air unit's camera phase chases this
     // panel's vblank. Other screens ignore it. The sender carries the phase
     // error (us, + = the camera's frame starts late) to the air unit; the

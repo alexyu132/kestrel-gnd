@@ -39,6 +39,12 @@ inline constexpr Setting<int> ar8030_early_strip_frac{"ar8030_early_strip_frac",
 // whose head slice is over 25 ms old whole: repeats instead of queued
 // latency. Sent once its info says ringcap=1.
 inline constexpr Setting<int> ar8030_ring_cap_ms{"ar8030_ring_cap_ms", 0};
+// VIDEO > Race Mode: 0 OFF (the default: today's behaviour exactly),
+// 1 AUTO (the signal-score ladder R0-R2 owns Link Profile, Ring Cap,
+// share, resend cap and, at R2, MCS/width caps), 2 RACE (locked R0).
+// Needs a kestrel-air that says race=1; with anything else nothing
+// actuates and the row says so.
+inline constexpr Setting<int> ar8030_race_mode{"ar8030_race_mode", 0};
 inline constexpr Setting<int> ar8030_max_bw_mhz{"ar8030_max_bw_mhz", 40};
 // RADIO > Auto Bandwidth: Open8030 here follows the SNR with the link width
 // (1), under the Max Bandwidth cap, instead of running manual to the cap

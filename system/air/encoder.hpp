@@ -15,6 +15,10 @@ struct EncoderState {
     int strips = 1;                // pictures in strips (1: whole pictures)
     int early_strip_frac = 650;    // per mille (0: off, else 550..850)
     int ring_cap_ms = 0;           // the packet ring's age cap, ms (0: off, else 8 or 4)
+    int race_mode = 0;             // Race Mode: 0 OFF, 1 AUTO, 2 RACE
+    int race_rung = -1;            // the ladder's rung 0..2 (-1: OFF)
+    int race_score = -1;           // fast signal score 0..100 (-1: no score signal)
+    bool race_air = false;         // the air unit says race=1 (actuation possible)
     uint32_t taken = 0;            // the last change carried out (Ticket::seq)
 };
 
@@ -97,6 +101,7 @@ public:
     virtual Ticket set_strips(int n) = 0;           // VIDEO > Strips (one that says strips=N/M, M > 1)
     virtual Ticket set_early_strip_frac(int frac) = 0;  // VIDEO > Early Strip (one that says earlyfrac=1)
     virtual Ticket set_ring_cap(int ms) = 0;            // VIDEO > Ring Cap (one that says ringcap=1)
+    virtual Ticket set_race_mode(int mode) = 0;         // VIDEO > Race Mode (one that says race=1)
 };
 
 }  // namespace air

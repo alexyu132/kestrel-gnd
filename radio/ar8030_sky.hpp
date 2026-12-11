@@ -118,6 +118,12 @@ enum Cmd : uint8_t {
                                   // info (SC231AI only). Re-sent every 2.5 s while on.
                                   // 0x4b is the next free command (0x40..0x4a taken;
                                   // upstream's camera lock is 0x46, our Early Strip).
+    CMD_KA_RACE           = 0x4c,  // u8 rung 0/1/2, 0xff off: Race Mode's ladder
+                                  // (radio/race_mode.hpp) - kestrel-air that says
+                                  // race=1 in its info. Fire-and-forget, refreshed
+                                  // at 1 Hz; the air unit lets go on silence/link
+                                  // loss. 0x4c is the next free command
+                                  // (0x40..0x4b are taken).
 };
 
 // The FPV-channel (ch0) video modes this camera accepts, taken from the mode

@@ -167,6 +167,8 @@ std::vector<MenuRow> Model::rows(uint64_t now) const {
                 "a picture queued over 25 ms is dropped whole. OFF is today's behaviour. "
                 "8 ms first: 4 ms can pause on normal radio jitter and cost frame rate. "
                 "Check the air unit's 5 s log ring lines for the queue it bounds."));
+        result.insert(result.begin() + at++, unavailable("Race Mode", "Race Mode",
+            "Signal-score ladder: AUTO steps share, resend cap, Ring Cap and focus QP between R0 Race (50% share, cap 2), R1 Cruise (42%, cap 3) and R2 Weak (36%, cap 4, MCS 6, 20 MHz) as the link fades and recovers; RACE locks R0. Down fast, up one rung per 10 s. OFF is today's behaviour exactly. Needs an air unit that says race=1 and Open8030 both ends for the score; without them nothing actuates. AUTO owns Link Profile/Ring Cap while active and restores yours on OFF; Max Bandwidth/Bitrate ceilings and your Slack Floor permission still bind (R1/R2 raise the effective floor to 4.0 ms)."));
         if (backend.controls.count("Max Exposure"))
             result.insert(result.begin() + at++, unavailable("Max Exposure", "Max Exposure",
                 "Longest exposure the camera's auto exposure may use. Shorter: less motion blur and a "

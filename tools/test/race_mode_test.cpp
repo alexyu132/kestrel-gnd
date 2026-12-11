@@ -1,0 +1,130 @@
+// Race Mode score + ladder (radio/race_mode.hpp): loss-first score,
+// margin never down-steps alone, fast down / slow up with dwell and
+// backoff, RACE locked, score-absent falls to R2, OFF is no rung.
+#include "radio/race_mode.hpp"
+
+#include <cmath>
+#include <cstdio>
+
+static int checks, failures;
+#define CHECK(c) do { checks++; if (!(c)) { failures++; \
+    printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); } } while (0)
+
+using race::Ladder;
+using race::Mode;
+using race::Sample;
+
+static Sample clean() { Sample s; s.valid = true; s.d_known = 30; return s; }
+static Sample lossy(uint32_t resent, uint32_t stall = 0) {
+    Sample s; s.valid = true; s.d_known = 30; s.d_resent = resent; s.d_stall = stall;
+    return s;
+}
+// Tick clean samples for ms of simulated time from t; returns new t.
+static uint64_t run_clean(Ladder& l, uint64_t t, uint64_t ms) {
+    for (uint64_t end = t + ms; t < end; t += 100) l.tick(clean(), true, t);
+    return t;
+}
+
+int main() {
+    // Score math: clean is 0; margin alone caps at 10 (< R1's 15);
+    // FEC at normal 5% barely corroborates; loss dominates.
+    CHECK(race::score_window(0, 0, 0.0, 99) == 0);
+    CHECK(race::score_window(0, 0, 0.0, -5) == 10.0);
+    CHECK(race::score_window(0, 0, 0.05, 99) < 3.0);
+    CHECK(race::score_window(0.25, 0, 0.0, 99) == 55.0);
+    CHECK(race::score_window(0, 0.05, 0.0, 99) == 35.0);
+    CHECK(race::score_window(1, 1, 1, -5) == 100.0);
+    // Margin table: MCS 8 down at 14.2 dB, MCS 0 at 2.6.
+    CHECK(std::fabs(race::margin_db(20.0, 8) - 5.8) < 1e-9);
+    CHECK(std::fabs(race::margin_db(2.6, 0)) < 1e-9);
+    CHECK(race::margin_db(20.0, -2) > 90);
+
+    // OFF: no rung, ticking changes nothing.
+    {
+        Ladder l;
+        CHECK(l.rung() == -1);
+        for (uint64_t t = 0; t < 5000; t += 100)
+            CHECK(!l.tick(lossy(30, 30), true, t).changed);
+        CHECK(l.rung() == -1);
+    }
+    // AUTO starts at R2, walks up one rung per dwell on clean proof.
+    {
+        Ladder l;
+        auto e = l.set_mode(Mode::Auto, 0);
+        CHECK(e.changed && l.rung() == 2);
+        uint64_t t = run_clean(l, 100, 9900);
+        CHECK(l.rung() == 2);               // dwell not yet served
+        t = run_clean(l, t, 200);
+        CHECK(l.rung() == 1);               // one rung up
+        t = run_clean(l, t, 9700);
+        CHECK(l.rung() == 1);               // next dwell
+        t = run_clean(l, t, 200);
+        CHECK(l.rung() == 0);
+        // A fade: heavy loss down-steps at once, skipping R1.
+        e = l.tick(lossy(15), true, t);
+        CHECK(e.changed && l.rung() == 2);
+    }
+    // Stall rate alone forces R2; moderate loss only R1.
+    {
+        Ladder l;
+        l.set_mode(Mode::Race, 0);
+        CHECK(l.rung() == 0);
+        // RACE locked: even collapse does not move it, score still reads.
+        for (uint64_t t = 100; t < 2000; t += 100) l.tick(lossy(30, 30), true, t);
+        CHECK(l.rung() == 0 && l.fast_score() >= 90);
+        l.set_mode(Mode::Auto, 2000);
+        uint64_t t = run_clean(l, 2100, 20200);
+        CHECK(l.rung() == 0);
+        // 3 resent / 30 known = 10%: score 22 -> R1, not R2.
+        l.tick(lossy(3), true, t);
+        l.tick(lossy(3), true, t + 100);
+        CHECK(l.rung() == 1);
+        // 1 stall / 30 = 3.3% > 2%: R2.
+        l.tick(lossy(0, 1), true, t + 200);
+        l.tick(lossy(0, 1), true, t + 300);
+        CHECK(l.rung() == 2);
+    }
+    // Failed up-step doubles the dwell.
+    {
+        Ladder l;
+        l.set_mode(Mode::Auto, 0);
+        uint64_t t = run_clean(l, 100, 10100);
+        CHECK(l.rung() == 1);
+        l.tick(lossy(15), true, t);         // fail within 15 s
+        CHECK(l.rung() == 2);
+        t = run_clean(l, t + 100, 10100);
+        CHECK(l.rung() == 2);               // doubled dwell (20 s)
+        t = run_clean(l, t, 10100);
+        CHECK(l.rung() == 1);
+    }
+    // Score absent while linked: hold briefly, then R2; outage holds.
+    {
+        Ladder l;
+        l.set_mode(Mode::Auto, 0);
+        uint64_t t = run_clean(l, 100, 20200);
+        CHECK(l.rung() == 0);
+        Sample bad;  // invalid
+        for (int i = 0; i < 5; i++) l.tick(bad, true, t += 100);
+        CHECK(l.rung() == 0);               // grace
+        for (int i = 0; i < 10; i++) l.tick(bad, true, t += 100);
+        CHECK(l.rung() == 2);               // fell to fail-safe
+        // Link up restarts AUTO at R2; outage moves nothing.
+        l.set_mode(Mode::Race, t);
+        l.set_mode(Mode::Auto, t);
+        t = run_clean(l, t + 100, 20200);
+        CHECK(l.rung() == 0);
+        for (int i = 0; i < 50; i++) l.tick(lossy(30, 30), false, t += 100);
+        CHECK(l.rung() == 0);               // outage: hold
+        auto e = l.link_up(t);
+        CHECK(e.changed && l.rung() == 2);
+    }
+    // Actuation table is the design's R0-R2.
+    CHECK(race::kRungs[0].share_permille == 500 && race::kRungs[0].retx_cap_frames == 2);
+    CHECK(race::kRungs[1].share_permille == 420 && race::kRungs[1].focus_qp &&
+          race::kRungs[1].slack_floor_min_us == 4000);
+    CHECK(race::kRungs[2].share_permille == 360 && race::kRungs[2].mcs_cap == 6 &&
+          race::kRungs[2].width_cap_mhz == 20 && race::kRungs[2].degraded_hold_s == 5);
+
+    printf("race_mode: %d checks, %d failures\n", checks, failures);
+    return failures ? 1 : 0;
+}

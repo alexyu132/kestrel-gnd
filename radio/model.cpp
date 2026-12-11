@@ -56,6 +56,11 @@ Ticket EncoderPart::set_ring_cap(int ms) {
     return ticket(m, std::get<cmd::RingCap>(m.c).ms);
 }
 
+Ticket EncoderPart::set_race_mode(int mode) {
+    const CommandMsg m = m_.post(cmd::RaceMode{mode});
+    return ticket(m, std::get<cmd::RaceMode>(m.c).mode);
+}
+
 Ticket AirRadioPart::set_tx_power(int mw) { return ticket(m_.post(cmd::RfControl{RF_TX_POWER, mw, -1}), mw); }
 
 Ticket UnitPart::set_standby(bool on) { return ticket(m_.post(cmd::CameraSetting{CAM_STANDBY, on ? 1 : 0}), on); }
@@ -139,6 +144,8 @@ void Model::save(Settings& s, const Command& c) {
         s.set(setting::ar8030_early_strip_frac, a->frac);  // sent when its info says earlyfrac=1
     } else if (const auto* a = std::get_if<cmd::RingCap>(&c)) {
         s.set(setting::ar8030_ring_cap_ms, a->ms);         // sent when its info says ringcap=1
+    } else if (const auto* a = std::get_if<cmd::RaceMode>(&c)) {
+        s.set(setting::ar8030_race_mode, a->mode);         // actuated only where its info says race=1
     } else if (const auto* a = std::get_if<cmd::MaxBandwidth>(&c)) {
         s.set(setting::ar8030_max_bw_mhz, a->mhz);         // and to a kestrel-air that takes it
     } else if (const auto* a = std::get_if<cmd::Firmware>(&c)) {
@@ -233,6 +240,10 @@ void Model::held(const State& h) {
     encoder_s_.strips = h.strips;
     encoder_s_.early_strip_frac = h.early_strip_frac;
     encoder_s_.ring_cap_ms = h.ring_cap_ms;
+    encoder_s_.race_mode = h.race_mode;
+    encoder_s_.race_rung = h.race_rung;
+    encoder_s_.race_score = h.race_score;
+    encoder_s_.race_air = h.race_air;
     encoder_s_.taken = h.commands_taken;
     encoder_.publish(encoder_s_);
 }

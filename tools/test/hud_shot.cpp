@@ -108,6 +108,7 @@ struct FakeEncoder : Fake<air::Encoder> {
     Ticket set_strips(int n) override { return ask(n); }
     Ticket set_early_strip_frac(int frac) override { return ask(frac); }
     Ticket set_ring_cap(int ms) override { return ask(ms); }
+    Ticket set_race_mode(int m) override { return ask(m); }
 };
 struct FakeAirRadio : Fake<air::Radio> {
     Ticket set_tx_power(int mw) override { return ask(mw); }

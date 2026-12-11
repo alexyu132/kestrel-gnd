@@ -961,6 +961,15 @@ void Ar8030Link::poll_resends() {
         }
         snr_done_ = si.q_frame; snr_done_valid_ = true;
         snr_sum_ += sum; snr_n_ += n;
+        // Race Mode's predictive term: mean SNR and the newest MCS
+        // label among known frames (margin only; loss dominates).
+        if (n) {
+            race_snr_x10_.store(sum * 10 / (n * 4));
+            for (int k = 0; k < 64; k++) {
+                const uint32_t w = si.q_word[k];
+                if (w >> 30 & 1) { race_mcs_label_.store((int)((w >> 24) & 15) - 2); break; }
+            }
+        }
     }
 }
 

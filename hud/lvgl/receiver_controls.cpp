@@ -18,6 +18,9 @@ void ReceiverControls::update(BackendState& state, uint64_t now) {
     details.bandwidth_step = linked ? g.link.bw_step : -1;
     details.air_power_mw = linked ? g.link.air_pwr_mw : 0;
     details.air_live_dbm = linked ? air_.state().live_dbm : 0;
+    { const auto e0 = encoder_.state();
+      details.race_mode = e0.race_mode; details.race_rung = e0.race_rung;
+      details.race_score = e0.race_score; }
     details.video_mbps = linked ? g.video_mbps : 0;
     details.link_mbps = linked ? g.link.rx_data_rate_kbps / 1000.0f : 0;
     details.standby = linked && unit.low_power;
@@ -123,6 +126,17 @@ void ReceiverControls::update(BackendState& state, uint64_t now) {
     // Ring Cap: only where the air unit takes it live (its info's ringcap=1).
     if(linked && u.ring_cap)
         choice("Ring Cap",e.ring_cap_ms,true,true,table(air::kArRingCapVals,air::kArRingCapLabels,air::kArRingCapCount));
+    // Race Mode: always listed and editable (OFF must be reachable
+    // before/without a link); actuation needs race=1, and the reason
+    // says truthfully when it cannot actuate.
+    choice("Race Mode",e.race_mode,true,true,{{0,"OFF"},{1,"AUTO"},{2,"RACE"}});
+    { auto& rc = controls_["Race Mode"];
+      rc.known = true; rc.enabled = true;
+      rc.reason = e.race_mode == 0 ? "Off is today's behaviour exactly."
+        : !linked ? "Armed: actuates when an air unit that says race=1 links."
+        : !u.race ? "This air unit does not take Race Mode (it never said race=1): score logs, nothing actuates."
+        : e.race_score < 0 ? "No score signal (Open8030 resend map absent): ladder holds at R2."
+        : "AUTO owns Link Profile and Ring Cap while active; Max Bandwidth/Bitrate ceilings still bind. Whole-picture DVR recording turns strips/beam racing off."; }
     // Max Exposure: only where the air unit takes it live (its info's maxexp=1).
     if(linked && (u.features & air::kFeatMaxExp))
         choice("Max Exposure",e.max_exp_us,true,true,table(air::kArMaxExpVals,air::kArMaxExpLabels,air::kArMaxExpCount));
@@ -189,6 +203,7 @@ std::string ReceiverControls::apply(const std::string& id,int value,uint64_t now
     else if(id=="Strips") encoder_.set_strips(value);
     else if(id=="Early Strip") encoder_.set_early_strip_frac(value);
     else if(id=="Ring Cap") encoder_.set_ring_cap(value);
+    else if(id=="Race Mode") encoder_.set_race_mode(value);
     else if(id=="Max Exposure") encoder_.set_max_exposure(value);
     else if(id=="Anti-Flicker") encoder_.set_antiflicker(value);
     else if(id=="Video Mode") camera_.set_mode(value);

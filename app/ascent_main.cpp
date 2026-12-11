@@ -234,6 +234,7 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
         o.link.strips=settings.get(radio::setting::ar8030_strips);
         o.link.early_strip_frac=settings.get(radio::setting::ar8030_early_strip_frac);
         o.link.ring_cap_ms=settings.get(radio::setting::ar8030_ring_cap_ms);
+        o.link.race_mode=settings.get(radio::setting::ar8030_race_mode);
         o.link.tdd_phase=settings.get(display::setting::tdd_phase) != 0 ? 1 : 0;
         o.link.max_exp_us=settings.get(radio::setting::ar8030_max_exp_us);
         o.link.antiflicker_hz=settings.get(radio::setting::ar8030_antiflicker_hz);
@@ -999,6 +1000,12 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
             model.backend.playback_error=playback.error;
             auto& gallery=model.backend.controls["gallery"];gallery={};gallery.known=true;gallery.enabled=true;gallery.action=true;
             gallery.text=std::to_string(playback.recordings.size())+" RECORDINGS";
+            { static int race_raise_sent = -1, race_hold_sent = -1;
+              const auto enc = radio_model.encoder().state();
+              const int raise = enc.race_mode != 0 && enc.race_air && enc.race_rung >= 1 ? 4000 : 0;
+              const int hold = enc.race_mode != 0 && enc.race_air && enc.race_rung == 2 ? 5 : 30;
+              if (raise != race_raise_sent) { race_raise_sent = raise; receiver.screen->set_race_slack_raise_us(raise); }
+              if (hold != race_hold_sent) { race_hold_sent = hold; receiver.screen->set_degraded_hold_s(hold); } }
             const auto recording=recorder.state();
             // The recordings' folder is listed when someone looks at it (the
             // menu or the gallery opens) or a recording starts or is saved,

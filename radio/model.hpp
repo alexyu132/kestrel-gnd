@@ -65,6 +65,7 @@ public:
     Ticket set_strips(int n) override;
     Ticket set_early_strip_frac(int frac) override;
     Ticket set_ring_cap(int ms) override;
+    Ticket set_race_mode(int mode) override;
 };
 
 class AirRadioPart final : public detail::Held<air::Radio> {
