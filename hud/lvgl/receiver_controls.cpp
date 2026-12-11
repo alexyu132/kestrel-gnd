@@ -132,6 +132,14 @@ void ReceiverControls::update(BackendState& state, uint64_t now) {
     // Binned 544: only where the air unit takes it (binned544=1).
     if(linked && u.binned544)
         choice("Binned 544",e.binned544,true,true,table(air::kArBinned544Vals,air::kArBinned544Labels,air::kArBinned544Count));
+    // TEMPORARY debug540 rows: only where the air unit takes them
+    // (debug540=1). Each row edits its field of the packed value.
+    if(linked && u.debug540) {
+        choice("540 Debug",e.debug540&7,true,true,table(air::kArDebug540Vals,air::kArDebug540Labels,air::kArDebug540Count));
+        choice("Scaler Ratio",(e.debug540>>3)&3,true,true,table(air::kArScalerRatioVals,air::kArScalerRatioLabels,air::kArScalerRatioCount));
+        choice("Scaler Enable",(e.debug540>>5)&3,true,true,table(air::kArScalerEnableVals,air::kArScalerEnableLabels,air::kArScalerEnableCount));
+        choice("Scaler Out",(e.debug540>>7)&3,true,true,table(air::kArScalerOutVals,air::kArScalerOutLabels,air::kArScalerOutCount));
+    }
     // Race Mode: always listed and editable (OFF must be reachable
     // before/without a link); actuation needs race=1, and the reason
     // says truthfully when it cannot actuate.
@@ -211,6 +219,11 @@ std::string ReceiverControls::apply(const std::string& id,int value,uint64_t now
     else if(id=="Ring Cap") encoder_.set_ring_cap(value);
     else if(id=="Binning Filter") encoder_.set_binning_filter(value);
     else if(id=="Binned 544") encoder_.set_binned544(value);
+    // TEMPORARY debug540: merge the row's field into the packed value.
+    else if(id=="540 Debug") encoder_.set_debug540((encoder_.state().debug540&~7)|(value&7));
+    else if(id=="Scaler Ratio") encoder_.set_debug540((encoder_.state().debug540&~(3<<3))|((value&3)<<3));
+    else if(id=="Scaler Enable") encoder_.set_debug540((encoder_.state().debug540&~(3<<5))|((value&3)<<5));
+    else if(id=="Scaler Out") encoder_.set_debug540((encoder_.state().debug540&~(3<<7))|((value&3)<<7));
     else if(id=="Race Mode") encoder_.set_race_mode(value);
     else if(id=="Max Exposure") encoder_.set_max_exposure(value);
     else if(id=="Anti-Flicker") encoder_.set_antiflicker(value);

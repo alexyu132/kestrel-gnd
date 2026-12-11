@@ -67,6 +67,7 @@ public:
     Ticket set_ring_cap(int ms) override;
     Ticket set_binning_filter(int on) override;
     Ticket set_binned544(int on) override;
+    Ticket set_debug540(int packed) override;  // TEMPORARY debug540
     Ticket set_race_mode(int mode) override;
 };
 

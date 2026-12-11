@@ -800,6 +800,7 @@ void Ar8030Link::apply_pending_settings() {
             case CAM_RING_CAP:  cmd = sky::CMD_KA_RING_CAP;   name = "ring cap ms"; break;
             case CAM_BINNING_FILTER: cmd = sky::CMD_KA_BINNING_FILTER; name = "binning filter on/off"; break;
             case CAM_BINNED544: cmd = sky::CMD_KA_BINNED544; name = "binned 544 on/off"; break;
+            case CAM_DEBUG540: cmd = sky::CMD_KA_DEBUG540; name = "debug540 variant+pokes"; break;  // TEMPORARY
             case CAM_LINK_PROFILE: cmd = sky::CMD_KA_LINK_PROFILE; name = "link profile (air radio)"; break;
             case CAM_CAM_LOCK:  cmd = sky::CMD_KA_CAM_LOCK;   name = "camera lock grid"; break;
             case CAM_WORK_LIST: cmd = sky::CMD_SET_WORK_CHAN_LIST; name = "work channels"; break;
@@ -873,6 +874,11 @@ void Ar8030Link::apply_pending_settings() {
             printf("ar8030: %s = %d kept for an air unit that takes it\n", name, item.second);
             continue;
         }
+        // TEMPORARY debug540 likewise (debug540=1): two bytes below.
+        if (item.first == CAM_DEBUG540 && !air_takes_debug540_) {
+            printf("ar8030: %s = %d kept for an air unit that takes it\n", name, item.second);
+            continue;
+        }
         // Link Profile likewise (retxcap=1): only to an air unit whose
         // info says its radio takes it. One byte, with those below; the
         // saved BALANCED reaching it is today's behaviour stated.
@@ -912,6 +918,13 @@ void Ar8030Link::apply_pending_settings() {
         } else if (item.first == CAM_PWR) {
             uint8_t v[2] = { (uint8_t)(item.second & 0xFF),
                              (uint8_t)((item.second >> 8) & 0xFF) };
+            f = sky_proto.build(cmd, v, sizeof(v));
+        } else if (item.first == CAM_DEBUG540) {
+            // TEMPORARY: {u8 variant, u8 pokes} from the packed value.
+            const int p = item.second;
+            uint8_t v[2] = { (uint8_t)(p & 7),
+                             (uint8_t)(((p >> 3) & 3) | (((p >> 5) & 3) << 2) |
+                                       (((p >> 7) & 3) << 4)) };
             f = sky_proto.build(cmd, v, sizeof(v));
         } else if (item.first == CAM_FOCUS) {
             // {u8 chn, u8 enable} - ar_ldy_gnd's own debug line for this
@@ -1178,6 +1191,17 @@ void Ar8030Link::note_air_info(const uint8_t *pl, size_t n) {
             if (b5) request_setting(CAM_BINNED544, binned544.load());
         }
     }
+    // TEMPORARY debug540 (debug540=1): as Binned 544 above.
+    {
+        bool d5 = false;
+        for (const auto &e : kv)
+            if (e.first == "debug540" && e.second == "1") d5 = true;
+        if (d5 != air_takes_debug540_) {
+            air_takes_debug540_ = d5;
+            model_.update_unit([&](air::UnitState &a) { a.debug540 = d5; });
+            if (d5) request_setting(CAM_DEBUG540, debug540.load());
+        }
+    }
     // Camera Lock (camlock=1): likewise a bool of its own. No saved
     // value is sent from here: the screen owns the grid and re-sends
     // it every 2.5 s while engaged, so a relink or an air restart is
@@ -1253,6 +1277,7 @@ void Ar8030Link::note_air_info(const uint8_t *pl, size_t n) {
                 if (air_takes_ring_cap_) request_setting(CAM_RING_CAP, ring_cap_ms.load());
                 if (air_takes_binning_filter_) request_setting(CAM_BINNING_FILTER, binning_filter.load());
                 if (air_takes_binned544_) request_setting(CAM_BINNED544, binned544.load());
+                if (air_takes_debug540_) request_setting(CAM_DEBUG540, debug540.load());  // TEMPORARY
                 if (air_takes_retx_cap_) request_setting(CAM_LINK_PROFILE, air_link_profile());
                 if (air_takes_race_ && race_mode_.load() != 0 && race_rung_.load() >= 0)
                     race_send_ = race_rung_.load();

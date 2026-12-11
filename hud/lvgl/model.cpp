@@ -175,6 +175,16 @@ std::vector<MenuRow> Model::rows(uint64_t now) const {
                 "1080p, then 540p again - and the encoder crops 544 to 540. Tests "
                 "whether the ISP refused binned 960x540 over height alignment. "
                 "Fail-fast to 1080p if it does not start."));
+        if (backend.controls.count("540 Debug"))
+            result.insert(result.begin() + at++, unavailable("540 Debug", "540 Debug",
+                "TEMPORARY bench menu (remove after run 26): variant for the next "
+                "540p selection - select 1080p, then 540p again. OFF is normal "
+                "(scaler, or Binned 544 if that is ON). SCALER forces the 2:1 "
+                "scaler, BIN GATE adds the binning_filter bit, BINNED 544 forces "
+                "the binned sensor, WIDTH-LIE declares the binned frame 1920x544. "
+                "Scaler Ratio/Enable/Out poke the scaler registers raw. Applied "
+                "registers and readbacks are in the air log (debug540/scaler540). "
+                "A stall falls back to 1080p; OFF + round-trip restores normal."));
         if (backend.controls.count("Ring Cap"))
             result.insert(result.begin() + at++, unavailable("Ring Cap", "Ring Cap",
                 "Bound how long encoded video may queue on the air unit before it is sent. "

@@ -17,6 +17,7 @@ struct EncoderState {
     int ring_cap_ms = 0;           // the packet ring's age cap, ms (0: off, else 8 or 4)
     int binning_filter = 0;        // the ISP binning_filter gate (0: off, 1: on)
     int binned544 = 0;             // the bench binned 960x544 variant (0: off, 1: on)
+    int debug540 = 0;              // TEMPORARY debug540 packed variant+pokes (0: normal)
     int race_mode = 0;             // Race Mode: 0 OFF, 1 AUTO, 2 RACE
     int race_rung = -1;            // the ladder's rung 0..2 (-1: OFF)
     int race_score = -1;           // fast signal score 0..100 (-1: no score signal)
@@ -95,6 +96,22 @@ static const int kArBinningCount = 2;
 static const int kArBinned544Vals[]     = { 0, 1 };
 static const char* kArBinned544Labels[] = { "OFF", "ON" };
 static const int kArBinned544Count = 2;
+
+// TEMPORARY debug540 rows (REMOVE with the debug menu): variant and
+// the raw scaler register poke presets. Packed in ar8030_debug540:
+// variant bits 0-2, ratio 3-4, enable 5-6, out-geom 7-8.
+static const int kArDebug540Vals[]        = { 0, 1, 2, 3, 4 };
+static const char* kArDebug540Labels[]    = { "OFF", "SCALER", "BIN GATE", "BINNED 544", "WIDTH-LIE" };
+static const int kArDebug540Count = 5;
+static const int kArScalerRatioVals[]     = { 0, 1, 2, 3 };
+static const char* kArScalerRatioLabels[] = { "TEMPLATE", "1:1", "2:1", "4:1" };
+static const int kArScalerRatioCount = 4;
+static const int kArScalerEnableVals[]     = { 0, 1, 2, 3 };
+static const char* kArScalerEnableLabels[] = { "VENDOR", "PORT0", "NONE", "ALL" };
+static const int kArScalerEnableCount = 4;
+static const int kArScalerOutVals[]     = { 0, 1, 2 };
+static const char* kArScalerOutLabels[] = { "960x540", "1920x1080", "960x544" };
+static const int kArScalerOutCount = 3;
 // The air unit's feature bit (air::UnitState::features) saying both ends can:
 // its kestrel-air sends strips and this goggle joins them (= the radio's
 // Ar8030Link::kAirFeatStrips).
@@ -119,6 +136,7 @@ public:
     virtual Ticket set_ring_cap(int ms) = 0;            // VIDEO > Ring Cap (one that says ringcap=1)
     virtual Ticket set_binning_filter(int on) = 0;      // VIDEO > Binning Filter (one that says binningfilter=1)
     virtual Ticket set_binned544(int on) = 0;           // VIDEO > Binned 544 (one that says binned544=1)
+    virtual Ticket set_debug540(int packed) = 0;        // TEMPORARY VIDEO > 540 Debug rows (one that says debug540=1)
     virtual Ticket set_race_mode(int mode) = 0;         // VIDEO > Race Mode (one that says race=1)
 };
 

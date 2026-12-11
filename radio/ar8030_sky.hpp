@@ -134,6 +134,12 @@ enum Cmd : uint8_t {
                                   // selection - kestrel-air that says
                                   // binned544=1 in its info. 0x4e is the
                                   // next free command (0x40..0x4d taken).
+    CMD_KA_DEBUG540       = 0x4f,  // TEMPORARY: u8 variant, u8 pokes (ratio
+                                  // bits 0-1, enable 2-3, out-geom 4-5) -
+                                  // kestrel-air that says debug540=1.
+                                  // 0x4f is the next free command
+                                  // (0x40..0x4e taken). Remove with the
+                                  // debug menu.
 };
 
 // The FPV-channel (ch0) video modes this camera accepts, taken from the mode

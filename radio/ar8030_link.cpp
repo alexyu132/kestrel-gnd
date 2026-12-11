@@ -25,7 +25,7 @@ Ar8030Link::Ar8030Link(radio::Model& model, const Ar8030Config& cfg,
       air_floor_us(cfg.air_floor_us), uplink_(cfg.uplink), skip_handshake(cfg.skip_handshake),
       standby_mode(cfg.standby_mode), prj_rf_bw(cfg.prj_rf_bw), prj_rf_pwr_mw(cfg.prj_rf_pwr_mw),
       air_bw(cfg.air_bw), max_kbps(cfg.max_kbps), max_exp_us(cfg.max_exp_us), antiflicker_hz(cfg.antiflicker_hz), strips(cfg.strips),
-      early_strip_frac(cfg.early_strip_frac), ring_cap_ms(cfg.ring_cap_ms), binning_filter(cfg.binning_filter), binned544(cfg.binned544), race_mode_(cfg.race_mode == 1 || cfg.race_mode == 2 ? cfg.race_mode : 0), tdd_phase(cfg.tdd_phase), air_logs(cfg.air_logs),
+      early_strip_frac(cfg.early_strip_frac), ring_cap_ms(cfg.ring_cap_ms), binning_filter(cfg.binning_filter), binned544(cfg.binned544), debug540(cfg.debug540), race_mode_(cfg.race_mode == 1 || cfg.race_mode == 2 ? cfg.race_mode : 0), tdd_phase(cfg.tdd_phase), air_logs(cfg.air_logs),
       stream_decode(cfg.stream_decode), max_bw_mhz(cfg.max_bw_mhz), max_mcs(cfg.max_mcs),
       steady(cfg.steady), bw_auto(cfg.bw_auto), radio_fw(cfg.radio_fw), link_profile(cfg.link_profile), frame_mode(cfg.frame_mode),
       replay_stock_rf(cfg.replay_stock_rf), msp_bb_port(cfg.msp_bb_port),
@@ -67,7 +67,7 @@ Ar8030Link::~Ar8030Link() { disconnect_bb(); }
 // loads with restarts it here.
 void Ar8030Link::apply(const radio::Command& c) {
     using namespace radio;
-    static_assert(std::variant_size_v<Command> == 24, "a new command: carry it out here (and save it in Model::save if it is a setting)");
+    static_assert(std::variant_size_v<Command> == 25, "a new command: carry it out here (and save it in Model::save if it is a setting)");
     if (const auto* a = std::get_if<cmd::AirLogs>(&c)) {
         air_logs = a->on;
         request_setting(CAM_AIR_LOGS, a->on);
@@ -124,6 +124,10 @@ void Ar8030Link::apply(const radio::Command& c) {
         // next 540p selection.
         binned544 = a->on;
         request_setting(CAM_BINNED544, a->on);
+    } else if (const auto* a = std::get_if<cmd::Debug540>(&c)) {
+        // TEMPORARY debug540: as Binned 544 above.
+        debug540 = a->packed;
+        request_setting(CAM_DEBUG540, a->packed);
     } else if (const auto* a = std::get_if<cmd::RaceMode>(&c)) {
         // The stats thread picks the mode up (race_housekeeping sets
         // the ladder and actuates); OFF also parks the off frame here
@@ -222,6 +226,7 @@ radio::State Ar8030Link::held() const {
     s.ring_cap_ms = ring_cap_ms;
     s.binning_filter = binning_filter;
     s.binned544 = binned544;
+    s.debug540 = debug540;  // TEMPORARY debug540
     s.race_mode = race_mode_.load();
     s.race_rung = race_rung_.load();
     s.race_score = race_score_.load();
