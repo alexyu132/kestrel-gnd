@@ -234,6 +234,7 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
         o.link.strips=settings.get(radio::setting::ar8030_strips);
         o.link.early_strip_frac=settings.get(radio::setting::ar8030_early_strip_frac);
         o.link.ring_cap_ms=settings.get(radio::setting::ar8030_ring_cap_ms);
+        o.link.binning_filter=settings.get(radio::setting::ar8030_binning_filter);
         o.link.race_mode=settings.get(radio::setting::ar8030_race_mode);
         o.link.tdd_phase=0;  // TDD Phase retired (run 25): stored value ignored
         o.link.max_exp_us=settings.get(radio::setting::ar8030_max_exp_us);

@@ -39,6 +39,11 @@ inline constexpr Setting<int> ar8030_early_strip_frac{"ar8030_early_strip_frac",
 // whose head slice is over 25 ms old whole: repeats instead of queued
 // latency. Sent once its info says ringcap=1.
 inline constexpr Setting<int> ar8030_ring_cap_ms{"ar8030_ring_cap_ms", 0};
+// VIDEO > Binning Filter: the air ISP's binning_filter gate (0: OFF, the
+// default: scaler 540p output alone; 1: ON, the vendor stage's one bit,
+// ISP 0x3c40 bit 0 - no register image exists for it, so what it does to
+// the picture is a bench A/B). Sent once its info says binningfilter=1.
+inline constexpr Setting<int> ar8030_binning_filter{"ar8030_binning_filter", 0};
 // VIDEO > Race Mode: 0 OFF (the default: today's behaviour exactly),
 // 1 AUTO (the signal-score ladder R0-R2 owns Link Profile, Ring Cap,
 // share, resend cap and, at R2, MCS/width caps), 2 RACE (locked R0).

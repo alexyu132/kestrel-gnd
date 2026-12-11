@@ -124,6 +124,11 @@ enum Cmd : uint8_t {
                                   // at 1 Hz; the air unit lets go on silence/link
                                   // loss. 0x4c is the next free command
                                   // (0x40..0x4b are taken).
+    CMD_KA_BINNING_FILTER = 0x4d,  // u8 on (1) or off (0): the ISP binning_filter
+                                  // gate (ISP 0x3c40 bit 0) - kestrel-air that
+                                  // says binningfilter=1 in its info; live, no
+                                  // channel recreate. 0x4d is the next free
+                                  // command (0x40..0x4c are taken).
 };
 
 // The FPV-channel (ch0) video modes this camera accepts, taken from the mode

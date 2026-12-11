@@ -15,6 +15,7 @@ struct EncoderState {
     int strips = 1;                // pictures in strips (1: whole pictures)
     int early_strip_frac = 650;    // per mille (0: off, else 550..850)
     int ring_cap_ms = 0;           // the packet ring's age cap, ms (0: off, else 8 or 4)
+    int binning_filter = 0;        // the ISP binning_filter gate (0: off, 1: on)
     int race_mode = 0;             // Race Mode: 0 OFF, 1 AUTO, 2 RACE
     int race_rung = -1;            // the ladder's rung 0..2 (-1: OFF)
     int race_score = -1;           // fast signal score 0..100 (-1: no score signal)
@@ -79,6 +80,12 @@ static const int kArEarlyFracCount = 11;
 static const int kArRingCapVals[]     = { 0, 8, 4 };
 static const char* kArRingCapLabels[] = { "OFF", "8 ms", "4 ms" };
 static const int kArRingCapCount = 3;
+// Binning Filter: the air ISP's binning_filter gate (ar8030_binning_filter;
+// OFF: the scaler 540p output alone, today's behaviour). A kestrel-air that
+// says binningfilter=1 in its info takes it live.
+static const int kArBinningVals[]     = { 0, 1 };
+static const char* kArBinningLabels[] = { "OFF", "ON" };
+static const int kArBinningCount = 2;
 // The air unit's feature bit (air::UnitState::features) saying both ends can:
 // its kestrel-air sends strips and this goggle joins them (= the radio's
 // Ar8030Link::kAirFeatStrips).
@@ -101,6 +108,7 @@ public:
     virtual Ticket set_strips(int n) = 0;           // VIDEO > Strips (one that says strips=N/M, M > 1)
     virtual Ticket set_early_strip_frac(int frac) = 0;  // VIDEO > Early Strip (one that says earlyfrac=1)
     virtual Ticket set_ring_cap(int ms) = 0;            // VIDEO > Ring Cap (one that says ringcap=1)
+    virtual Ticket set_binning_filter(int on) = 0;      // VIDEO > Binning Filter (one that says binningfilter=1)
     virtual Ticket set_race_mode(int mode) = 0;         // VIDEO > Race Mode (one that says race=1)
 };
 

@@ -798,6 +798,7 @@ void Ar8030Link::apply_pending_settings() {
             case CAM_GENLOCK:   cmd = sky::CMD_KA_GENLOCK;     name = "genlock phase error us"; break;
             case CAM_TDD_PHASE: cmd = sky::CMD_KA_TDD_PHASE;  name = "tdd phase on/off"; break;
             case CAM_RING_CAP:  cmd = sky::CMD_KA_RING_CAP;   name = "ring cap ms"; break;
+            case CAM_BINNING_FILTER: cmd = sky::CMD_KA_BINNING_FILTER; name = "binning filter on/off"; break;
             case CAM_LINK_PROFILE: cmd = sky::CMD_KA_LINK_PROFILE; name = "link profile (air radio)"; break;
             case CAM_CAM_LOCK:  cmd = sky::CMD_KA_CAM_LOCK;   name = "camera lock grid"; break;
             case CAM_WORK_LIST: cmd = sky::CMD_SET_WORK_CHAN_LIST; name = "work channels"; break;
@@ -856,6 +857,14 @@ void Ar8030Link::apply_pending_settings() {
             printf("ar8030: %s = %d kept for an air unit that takes it\n", name, item.second);
             continue;
         }
+        // Binning Filter likewise (binningfilter=1): only to an air
+        // unit whose info says it takes it. One byte, with those below
+        // (the air reads its first byte as on/off); a saved OFF
+        // reaching it is today's behaviour stated, not a change.
+        if (item.first == CAM_BINNING_FILTER && !air_takes_binning_filter_) {
+            printf("ar8030: %s = %d kept for an air unit that takes it\n", name, item.second);
+            continue;
+        }
         // Link Profile likewise (retxcap=1): only to an air unit whose
         // info says its radio takes it. One byte, with those below; the
         // saved BALANCED reaching it is today's behaviour stated.
@@ -905,7 +914,7 @@ void Ar8030Link::apply_pending_settings() {
         } else if (item.first == CAM_STANDBY || item.first == CAM_BW ||
                    item.first == CAM_MAX_BW || item.first == CAM_AIR_LOGS || item.first == CAM_STRIPS ||
                    item.first == CAM_ANTIFLICKER || item.first == CAM_TDD_PHASE ||
-                   item.first == CAM_LINK_PROFILE) {
+                   item.first == CAM_LINK_PROFILE || item.first == CAM_BINNING_FILTER) {
             f = sky_proto.build_u8(cmd, (uint8_t)item.second);
         } else {
             f = sky_proto.build_u32(cmd, (uint32_t)item.second);
@@ -1133,6 +1142,20 @@ void Ar8030Link::note_air_info(const uint8_t *pl, size_t n) {
             if (rc) request_setting(CAM_RING_CAP, ring_cap_ms.load());
         }
     }
+    // Binning Filter (binningfilter=1): likewise a bool of its own.
+    // The saved value (OFF by default) is sent when its info first
+    // says it takes it, so a relink restores it without the menu being
+    // touched; the menu row is gated on it (UnitState.binning_filter).
+    {
+        bool bf = false;
+        for (const auto &e : kv)
+            if (e.first == "binningfilter" && e.second == "1") bf = true;
+        if (bf != air_takes_binning_filter_) {
+            air_takes_binning_filter_ = bf;
+            model_.update_unit([&](air::UnitState &a) { a.binning_filter = bf; });
+            if (bf) request_setting(CAM_BINNING_FILTER, binning_filter.load());
+        }
+    }
     // Camera Lock (camlock=1): likewise a bool of its own. No saved
     // value is sent from here: the screen owns the grid and re-sends
     // it every 2.5 s while engaged, so a relink or an air restart is
@@ -1206,6 +1229,7 @@ void Ar8030Link::note_air_info(const uint8_t *pl, size_t n) {
                 if (air_info_feat_ & kAirFeatAntiFlicker) request_setting(CAM_ANTIFLICKER, antiflicker_hz.load());
                 if (air_takes_tdd_phase_) request_setting(CAM_TDD_PHASE, tdd_phase.load());
                 if (air_takes_ring_cap_) request_setting(CAM_RING_CAP, ring_cap_ms.load());
+                if (air_takes_binning_filter_) request_setting(CAM_BINNING_FILTER, binning_filter.load());
                 if (air_takes_retx_cap_) request_setting(CAM_LINK_PROFILE, air_link_profile());
                 if (air_takes_race_ && race_mode_.load() != 0 && race_rung_.load() >= 0)
                     race_send_ = race_rung_.load();

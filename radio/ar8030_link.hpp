@@ -242,6 +242,7 @@ class Ar8030Link : public radio::Link, private radio::VideoOut::Source {
         std::atomic<int>  strips;     // ar8030_strips: asked of an air unit whose info says strips=N/M (1: none)
         std::atomic<int>  early_strip_frac; // ar8030_early_strip_frac: per mille, sent when its info says earlyfrac=1
         std::atomic<int>  ring_cap_ms; // ar8030_ring_cap_ms: the ring's age cap, sent when its info says ringcap=1
+        std::atomic<int>  binning_filter; // ar8030_binning_filter: ISP gate on/off, sent when its info says binningfilter=1
         std::atomic<int>  tdd_phase; // tdd_phase: N3 on/off, sent when its info says tddphase=1
         // Its info's strips=N/M, and run= (new at each kestrel-air start).
         std::atomic<int> air_strips_now_{0}, air_strips_max_{0};   // written by the info, read by apply()
@@ -260,6 +261,8 @@ class Ar8030Link : public radio::Link, private radio::VideoOut::Source {
         std::atomic<bool> air_takes_tdd_phase_{false};    // written by the info, read by apply()
         // Its info said ringcap=1: likewise a bool of its own.
         std::atomic<bool> air_takes_ring_cap_{false};     // written by the info, read by apply()
+        // Its info said binningfilter=1: likewise a bool of its own.
+        std::atomic<bool> air_takes_binning_filter_{false}; // written by the info, read by apply()
         // Its info said retxcap=1: likewise a bool of its own. The Link
         // Profile the air radio is asked for: the menu's while our radio
         // is Open8030, BALANCED (uncapped, stock) while it is not - the

@@ -160,6 +160,13 @@ std::vector<MenuRow> Model::rows(uint64_t now) const {
                 "rows: sooner is less latency, too soon and the encoder reads rows the camera has not "
                 "written yet (a torn picture). 65% is today's behaviour; 55-60% is bench only. Takes "
                 "effect at the next picture. Needs VIDEO > Strips at 2 or more."));
+        if (backend.controls.count("Binning Filter"))
+            result.insert(result.begin() + at++, unavailable("Binning Filter", "Binning Filter",
+                "The air ISP's binning_filter gate, one bit with no register image behind it: "
+                "what it does to the picture is unmeasured. OFF is today's behaviour (the "
+                "960x540 scaler output alone) and the safe default. A/B it at 540p: edges and "
+                "field of view, sharpness, the air log's extent check and binning_filter "
+                "readback. Applies LIVE; if the picture breaks, flip it back OFF."));
         if (backend.controls.count("Ring Cap"))
             result.insert(result.begin() + at++, unavailable("Ring Cap", "Ring Cap",
                 "Bound how long encoded video may queue on the air unit before it is sent. "
