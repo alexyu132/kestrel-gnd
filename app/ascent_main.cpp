@@ -301,6 +301,9 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
         // raises the target at once; lowering it only permits future
         // earned step-downs.
         receiver.screen->set_slack_floor_us(settings.get(display::setting::slack_floor_us));
+        // Span Target (saved setting, default off): beam target from
+        // the measured span p95. Applies live within a second.
+        receiver.screen->set_span_target(settings.get(display::setting::span_target) != 0);
         auto preview_sink=std::make_shared<PreviewSink>(thumbnails,receiver.screen);
         auto source_decoder=std::make_shared<hal::SourceDecoder>([&] {
             return platform::make_software_decoder(o.platform,codec,preview_sink,&stop);
@@ -610,6 +613,14 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
                                    : us == 3000 ? "Slack floor 3.0 ms - live: the beam target may earn a step to 3.0 ms on a clean, tight link; a late flip still loosens to 6 ms"
                                    : us == 2500 ? "Slack floor 2.5 ms - live: the beam target may earn steps to 2.5 ms on a clean, tight link; a late flip still loosens to 6 ms"
                                                 : "Slack floor 2.0 ms - live: the beam target may earn steps to 2.0 ms on a clean, tight link; a late flip still loosens to 6 ms");
+            }
+            if(id=="span_target") {
+                const bool on = value != 0;
+                settings.set(display::setting::span_target, on ? 1 : 0);
+                settings.flush();
+                receiver.screen->set_span_target(on);
+                return std::string(on ? "Span target on - live within 1 s: beam target from span p95 (clamp 4-8 ms), watch the screen lock log's span p95 and degraded duty"
+                                      : "Span target off - live within 1 s: today's beam target");
             }
             if(id=="dvr_mode") {
                 const bool on = value != 0;
@@ -944,6 +955,11 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
             slack_floor_control.value=settings.get(display::setting::slack_floor_us);
             slack_floor_control.text=slack_floor_control.value == 3000 ? "3.0 ms" : slack_floor_control.value == 2500 ? "2.5 ms" : slack_floor_control.value == 2000 ? "2.0 ms" : "4.0 ms";
             slack_floor_control.choices={{4000,"4.0 ms"},{3000,"3.0 ms"},{2500,"2.5 ms"},{2000,"2.0 ms"}};
+            auto& span_target_control=model.backend.controls["span_target"];
+            span_target_control={}; span_target_control.known=true; span_target_control.enabled=true;
+            span_target_control.value=settings.get(display::setting::span_target);
+            span_target_control.text=span_target_control.value ? "ON" : "OFF";
+            span_target_control.choices={{0,"OFF"},{1,"ON"}};
             auto& dvr_mode_control=model.backend.controls["dvr_mode"];
             dvr_mode_control={}; dvr_mode_control.known=true; dvr_mode_control.enabled=true;
             dvr_mode_control.value=settings.get(dvr::setting::dvr_strip_tracks) ? 1 : 0;

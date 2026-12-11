@@ -51,6 +51,10 @@ class PlaneScreen : public hal::FrameSink {
     // or 2000 (display/slack_floor.hpp). Applies live; other screens
     // ignore it.
     virtual void set_slack_floor_us(int) {}
+    // Span Target (Ar9311Screen only): beam target derived from the
+    // measured span p95 (display/span_target.hpp). Off is today's
+    // target. Applies live; other screens ignore it.
+    virtual void set_span_target(bool) {}
     // Race Mode's raise of the effective Slack Floor (us, 0 none) and
     // its Degraded Hold (seconds, 30 today): the user's Slack Floor
     // is a permission ceiling, the ladder may raise the effective

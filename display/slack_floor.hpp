@@ -51,9 +51,12 @@
 //     p01 prediction - which assumes a distribution centred on the
 //     current target - would be meaningless.
 //   - No torn/refused pressure: below 4 ms a clean second must also
-//     have zero torn and zero refused pictures. The degraded-mode trip
-//     is torn > 2 or refused > 1 in a second; zero is well under it,
-//     and at the typical rates (torn ~0.06/s, refused ~0/s) it costs a
+//     have zero SEVERE torn (margin <= -8 ms, display/span_target.hpp)
+//     and zero refused pictures. The degraded-mode trip is severe
+//     torn > 2 or refused > 1 in a second; zero is well under it.
+//     Structural shallow-negative margins (58-60/s at 1080p span)
+//     are not pressure - counting them would block every step-down
+//     forever. At typical severe rates (~0/s) it costs a
 //     clean second only ~6% of the time, while a link tearing or
 //     refusing regularly at the lower slack stops accumulating and
 //     never steps further. (Geometry is why this matters: at 2 ms

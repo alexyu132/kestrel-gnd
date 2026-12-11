@@ -9,6 +9,7 @@
 #include "display/genlock_guard.hpp"
 #include "display/pacing_stats.hpp"
 #include "display/slack_floor.hpp"
+#include "display/span_target.hpp"
 #include "base/ltrace.hpp"
 #include "base/scheduling_helper.hpp"
 #include <array>
@@ -343,8 +344,26 @@ class Ar9311Screen final : public PlaneScreen {
     // change, clock_lock_tick (run thread) reads and writes it. A plain
     // uint64_t would be a data race between the threads.
     std::atomic<uint64_t> degrade_grace_until_us_{0};
-    unsigned degrade_torn_ = 0;           // run thread only, per second
-    unsigned degrade_refused_ = 0;        // run thread only, per second
+    // Per second, run thread only. degrade_torn_ counts SEVERE tears
+    // only (margin <= -8 ms, display/span_target.hpp): a shallow
+    // negative margin at 1080p span 10-11.6 ms is structural on
+    // ~every picture (torn 58-60/s, none visible) and tripping
+    // degraded on it cost 31% duty. degrade_torn_all_ counts every
+    // negative margin for the log; it never trips anything.
+    unsigned degrade_torn_ = 0;
+    unsigned degrade_torn_all_ = 0;
+    unsigned degrade_refused_ = 0;
+    unsigned torn_all_win_ = 0, severe_win_ = 0;  // since the last log line
+    // Span Target (DISPLAY > ADVANCED, default OFF = today's target
+    // exactly): beam target raised to clamp(span_p95 - 4 ms, 4, 8)
+    // when that is above the walk's level (display/span_target.hpp).
+    // span_dist_ is written by the decoder thread (queue_frame, under
+    // mutex_ then span_dist_mu_) and read on the run thread (tick,
+    // span_dist_mu_ only) - lock order is always mutex_ first.
+    std::atomic<bool> span_target_{false};
+    display::SpanDistribution span_dist_;
+    std::mutex span_dist_mu_;
+    double span_target_applied_ = -1;  // run thread: last effective target logged
     // Pacing/span/duty measurement (display/pacing_stats.hpp), printed
     // on the screen-lock line. LOGGING ONLY - no control loop reads
     // these. pacing_/duty_ are run-thread only; span_ is written by
@@ -680,6 +699,7 @@ class Ar9311Screen final : public PlaneScreen {
             duty_.reset();
             span_ewma_us_.store(-1);
             span_last_us_.store(0);
+            { std::lock_guard<std::mutex> lock(span_dist_mu_); span_dist_.reset(); }
             cam_reanchor_ = true;  // another air unit: its pts are another clock
             slack_p01_samples_.clear();  // another air unit's spread
             const auto it = saved_rates_.find(source_);
@@ -705,9 +725,9 @@ class Ar9311Screen final : public PlaneScreen {
         // racing, so drop this second's torn/refused counts instead of
         // letting them accumulate into a later second's window and trip
         // on a sum that never exceeded the rate in any one second.
-        if (ready.size() < 30) { degrade_torn_ = degrade_refused_ = 0; set_in_order(false); cam_lock_bad_second(); return; }
+        if (ready.size() < 30) { degrade_torn_ = degrade_torn_all_ = degrade_refused_ = 0; set_in_order(false); cam_lock_bad_second(); return; }
         const double interval = double(ready.back() - ready.front()) / double(ready.size() - 1);
-        if (std::fabs(interval / refresh_us_ - 1) > 0.03) { degrade_torn_ = degrade_refused_ = 0; set_in_order(false); cam_lock_bad_second(); return; }
+        if (std::fabs(interval / refresh_us_ - 1) > 0.03) { degrade_torn_ = degrade_torn_all_ = degrade_refused_ = 0; set_in_order(false); cam_lock_bad_second(); return; }
         cam_bad_s_ = 0;
         const double P = refresh_us_, V = double(vblank_us);
         // Measurement only: ready-interval pacing for this judged
@@ -783,7 +803,7 @@ class Ar9311Screen final : public PlaneScreen {
                 slack_floor_.raise_to(pending);
             display::SlackFloor::Tick tick;
             tick.late_flips = beam_slack_late_;
-            tick.torn = degrade_torn_;
+            tick.torn = degrade_torn_;  // severe tears only (span_target.hpp)
             tick.refused = degrade_refused_;
             tick.median_us = median;
             tick.p01_us = p01_us;
@@ -849,12 +869,35 @@ class Ar9311Screen final : public PlaneScreen {
             if (clock_lock_.beam_target_us() < min_level)
                 clock_lock_.set_beam_target_us(slack_floor_.level_us());
         }
+        // Span Target: raise the live beam target to the span-derived
+        // value while the setting is on (display/span_target.hpp).
+        // Runs after the walk so a loosening/step this second is the
+        // level it raises from; turning the setting off returns the
+        // target to the level at the next tick. Camera Lock reads
+        // beam_target_us() below, so its anchor shifts by the delta
+        // through the existing target-moved path.
+        {
+            double p95;
+            { std::lock_guard<std::mutex> lock(span_dist_mu_); p95 = span_dist_.p95_us(); }
+            const double eff = display::effective_beam_target_us(
+                slack_floor_.level_us(), span_target_.load(), genlock_.load(), p95);
+            if (eff != clock_lock_.beam_target_us())
+                clock_lock_.set_beam_target_us(eff);
+            if (eff != span_target_applied_) {
+                if (span_target_.load())
+                    printf("display: beam target %.1f ms (span target %s, span p95 %.1f ms, walk level %.1f ms)\n",
+                           eff / 1000.0, span_target_.load() ? "on" : "off",
+                           p95 >= 0 ? p95 / 1000.0 : -1.0,
+                           slack_floor_.level_us() / 1000.0);
+                span_target_applied_ = eff;
+            }
+        }
         // Stashed for the genlock underrun guard below (same tick).
         late_flips_last_s_ = beam_slack_late_;
         beam_slack_late_ = 0;
         // The lock is held off by the test hook: no judgement this second
         // either (see above - the degrade counters reset with the return).
-        if (access("/tmp/kestrel-screenlock-off", F_OK) == 0) { degrade_torn_ = degrade_refused_ = 0; return; }
+        if (access("/tmp/kestrel-screenlock-off", F_OK) == 0) { degrade_torn_ = degrade_torn_all_ = degrade_refused_ = 0; return; }
         // Test hook: another target slack.
         if (FILE *f = std::fopen("/tmp/kestrel-screenlock-target-us", "r")) {
             double us = 0;
@@ -1130,7 +1173,7 @@ class Ar9311Screen final : public PlaneScreen {
             const double span_us = span_last_us_.load() &&
                     now >= span_last_us_.load() && now - span_last_us_.load() <= 10000000
                 ? span_ewma_us_.load() : -1;
-            printf("screen lock: slack min %.0f p01 %.0f p05 %.0f p50 %.0f p95 %.0f us (target %.0f), trim %+.1f ppm, camera %+.1f ppm%s, refresh %.2f us, off-median %u, late flips %u, replaced whole %u early-next %u early-whole %u, in order %us (held dropped %u), beam %s shown %llu adopted %llu late %llu refused %llu, latency %.0f ms, genlock %s, n3 %s, camlock %s, pacing n %u int p50 %.0f p95 %.0f sd %.0f us late %u burst %u gaps %u, span %.1f ms, degraded duty %.1f%% (%llu/%llu s, %u trips), presented 1x %u 2x %u 3x+ %u burst %u, pic margin p50 %.0f min %.0f us n %u, r0->commit %.0f commit->flip %.0f us\n",
+            printf("screen lock: slack min %.0f p01 %.0f p05 %.0f p50 %.0f p95 %.0f us (target %.0f), trim %+.1f ppm, camera %+.1f ppm%s, refresh %.2f us, off-median %u, late flips %u, replaced whole %u early-next %u early-whole %u, in order %us (held dropped %u), beam %s shown %llu adopted %llu late %llu refused %llu, latency %.0f ms, genlock %s, n3 %s, camlock %s, pacing n %u int p50 %.0f p95 %.0f sd %.0f us late %u burst %u gaps %u, span %.1f ms, degraded duty %.1f%% (%llu/%llu s, %u trips), presented 1x %u 2x %u 3x+ %u burst %u, pic margin p50 %.0f min %.0f us n %u, r0->commit %.0f commit->flip %.0f us, torn-all %u severe %u, span p95 %.1f ms span-target %s\n",
                    lock_slacks_.front(), at(0.01), at(0.05), at(0.5), at(0.95), shown_target_us, ppm,
                    clock_lock_.base_ppm(), clock_lock_.estimated() ? "" : " (not yet)", P, lock_late_,
                    lock_missed_vblanks_, lock_replaced_.exchange(0),
@@ -1150,7 +1193,12 @@ class Ar9311Screen final : public PlaneScreen {
                    presented_win.one, presented_win.two, presented_win.many,
                    presented_win.burst, margin_p50, margin_min,
                    unsigned(pic_margin_us_.size()), r0_commit_mean,
-                   commit_flip_mean);
+                   commit_flip_mean, torn_all_win_, severe_win_,
+                   [&] { std::lock_guard<std::mutex> lock(span_dist_mu_);
+                         const double p95 = span_dist_.p95_us();
+                         return p95 >= 0 ? p95 / 1000.0 : -1.0; }(),
+                   span_target_.load() ? "on" : "off");
+            torn_all_win_ = severe_win_ = 0;
             pic_margin_us_.clear();
             pic_r0_commit_us_.clear();
             pic_commit_flip_us_.clear();
@@ -1160,10 +1208,15 @@ class Ar9311Screen final : public PlaneScreen {
             lock_late_ = 0;
         }
         // Degraded mode (this body runs once a second, so each call is one
-        // 1 s window). The budget is deliberately loose: a typical link
-        // tears ~0.06/s and refuses ~0/s, a dirty one tears ~2/s and
-        // refuses ~1.7/s, so torn > 2 or refused > 1 per second means the
-        // link - not the phase - is unstable. Tripping suspends racing
+        // 1 s window). The budget counts SEVERE tears only (margin
+        // <= -8 ms, display/span_target.hpp): at 1080p span 10-11.6 ms
+        // the margin is shallow-negative on ~every picture (torn-all
+        // 58-60/s, none visible, presented mostly 1x), and the old
+        // torn > 2 trip suspended racing on that geometry - 15 trips,
+        // 31% degraded duty, latency alternating 36/52 ms. Structural
+        // tears never trip at any rate; severe > 2 or refused > 1 in a
+        // second is link/phase instability, which is what degraded
+        // mode exists for. Tripping suspends racing
         // (the ClockLock's racing flag off, so the lock runs at the
         // whole-picture slack target; beam_slack_us is untouched, so an
         // adaptive-slack level survives the degrade). While degraded the
@@ -1182,7 +1235,7 @@ class Ar9311Screen final : public PlaneScreen {
             // Trip hysteresis: 2 consecutive bad seconds, so one
             // resend burst or a restore transient cannot suspend
             // racing; a clean second resets the count.
-            if (degrade_torn_ > 2 || degrade_refused_ > 1) {
+            if (display::degraded_bad_second(degrade_torn_, degrade_refused_)) {
                 if (++degrade_bad_s_ >= 2) {
                     beam_degraded_.store(true);
                     duty_.trip();
@@ -1190,14 +1243,14 @@ class Ar9311Screen final : public PlaneScreen {
                     const int hold_s = degraded_hold_s_.load();
                     degrade_until_us_ = now + (uint64_t)hold_s * 1000000ULL;
                     clock_lock_.set_beam_race(false);
-                    printf("display: beam racing degraded for %d s (torn %u refused %u in 1 s, 2 bad seconds) - whole-picture timing\n",
-                           hold_s, degrade_torn_, degrade_refused_);
+                    printf("display: beam racing degraded for %d s (severe torn %u torn-all %u refused %u in 1 s, 2 bad seconds) - whole-picture timing\n",
+                           hold_s, degrade_torn_, degrade_torn_all_, degrade_refused_);
                 }
             } else {
                 degrade_bad_s_ = 0;
             }
         }
-        degrade_torn_ = degrade_refused_ = 0;
+        degrade_torn_ = degrade_torn_all_ = degrade_refused_ = 0;
         if (!gl && !cam && clock_lock_.estimated() && clock_lock_.updates() >= 120 && now >= lock_saved_us_) {
             lock_saved_us_ = now + 60000000;
             const long long ppb = std::llround(clock_lock_.base_ppm() * 1000);
@@ -1602,6 +1655,8 @@ class Ar9311Screen final : public PlaneScreen {
                     const double cur = span_ewma_us_.load();
                     span_ewma_us_.store(cur >= 0 ? cur + 0.25 * (sample - cur) : sample);
                     span_last_us_.store(clock_us());
+                    { std::lock_guard<std::mutex> lock(span_dist_mu_);
+                      span_dist_.add(sample); }
                 }
             }
             latest_ = std::move(frame);
@@ -1707,6 +1762,15 @@ class Ar9311Screen final : public PlaneScreen {
             printf("display: slack floor %.1f ms%s\n", us / 1000.0,
                    us == 4000 ? " (today's behaviour)" : " (steps below 4 ms must be earned)");
         }
+    }
+    // Span Target: on/off only; the tick derives the value from the
+    // span distribution and applies it within a second either way
+    // (off returns the target to the walk's level).
+    void set_span_target(bool on) override {
+        if (on == span_target_.exchange(on)) return;
+        printf("display: span target %s (%s)\n", on ? "on" : "off",
+               on ? "beam target from span p95, clamp 4-8 ms, live within 1 s"
+                  : "today's beam target, live within 1 s");
     }
     void set_race_slack_raise_us(int us) override {
         const double raise = us == 4000 ? 4000.0 : 0.0;
@@ -1931,11 +1995,22 @@ class Ar9311Screen final : public PlaneScreen {
                     if (frame && !frame->early && showing.frame && showing.frame->early &&
                         frame->pts == showing.frame->pts) {
                         ++early_adopted_;
-                        pic_margin_us_.push_back(double(int64_t(early_boundary_us_) -
-                                                        int64_t(frame->dec_end_ts)));
+                        const double margin_us = double(int64_t(early_boundary_us_) -
+                                                        int64_t(frame->dec_end_ts));
+                        pic_margin_us_.push_back(margin_us);
                         if (frame->dec_end_ts > early_boundary_us_) {
                             ++early_late_;
-                            ++degrade_torn_;
+                            ++degrade_torn_all_;
+                            ++torn_all_win_;
+                            // Only a severe tear feeds the degraded
+                            // budget and Slack Floor pressure; the
+                            // structural shallow-negative margin at
+                            // this span is bookkeeping (span_target.hpp).
+                            if (display::classify_tear(margin_us) ==
+                                display::TearClass::Severe) {
+                                ++degrade_torn_;
+                                ++severe_win_;
+                            }
                         }
                         if (frame == latest_) latest_taken_ = true;
                         if (in_order_ && !held_.empty() && frame == held_.front())

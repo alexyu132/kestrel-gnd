@@ -107,6 +107,16 @@ inline constexpr Setting<int> commit_lead_us{"commit_lead_us", 2000};
 // floor above the current target raises the target at once; lowering
 // it only permits future step-downs.
 inline constexpr Setting<int> slack_floor_us{"slack_floor_us", 4000};
+// Span Target (DISPLAY > ADVANCED): derive the beam-racing slack
+// target from the measured strip-span distribution,
+// clamp(span_p95 - 4 ms, 4, 8) ms, raising the adaptive walk's level
+// when the span demands it (display/span_target.hpp). 0 is today's
+// behaviour and the default - the walk's 4/6 ms levels exactly. At
+// 1080p span 10-11.6 ms the derived target is ~7.5-8 ms: up to
+// +2 ms over the loosened 6 ms, bought back by not alternating into
+// degraded whole-picture timing. Beam racing only; genlock keeps
+// 4/6 ms. Applies live within a second either way.
+inline constexpr Setting<int> span_target{"span_target", 0};
 // Camera Lock (DISPLAY > ADVANCED): the air unit's camera held on a
 // capture-time grid this screen sends (display/cam_lock.hpp), trimming
 // its frame length instead of the panel chasing it. Off by default -
