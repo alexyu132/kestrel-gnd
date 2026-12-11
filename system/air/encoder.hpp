@@ -69,9 +69,9 @@ static const int kArStripsCount = 4;
 // strip's last row, as before). 65% is today's behaviour; 55-60% is bench
 // only (below 57.5% the encoder can catch the camera mid-strip and read rows
 // not written yet: a torn picture). A change takes effect at the next picture.
-static const int kArEarlyFracVals[]     = { 0, 550, 600, 650, 700, 750, 800, 850 };
-static const char* kArEarlyFracLabels[] = { "OFF", "55%", "60%", "65%", "70%", "75%", "80%", "85%" };
-static const int kArEarlyFracCount = 8;
+static const int kArEarlyFracVals[]     = { 0, 400, 450, 500, 550, 600, 650, 700, 750, 800, 850 };
+static const char* kArEarlyFracLabels[] = { "OFF", "40%", "45%", "50%", "55%", "60%", "65%", "70%", "75%", "80%", "85%" };
+static const int kArEarlyFracCount = 11;
 // Ring Cap: the age bound on the air unit's packet ring (ar8030_ring_cap_ms;
 // OFF: today's depth-only bound, some four pictures). 8 ms first: 4 ms can
 // pause on normal TDD jitter and cost frame rate. A kestrel-air that says
