@@ -25,17 +25,22 @@ void FontAtlas::load(std::istream& input) {
         throw std::runtime_error("Invalid HUD font dimensions");
     const uint32_t count = u32(input);
     if (count < 2 || count > 256) throw std::runtime_error("Invalid HUD font glyph count");
-    size_t bytes = 0;
+    // The glyph records are read into a temporary: the ink is sized once,
+    // when the whole atlas's size is known.
+    std::vector<uint8_t> staged;
+    glyphs_.reserve(count);
     for (uint32_t i = 0; i < count; ++i) {
         const auto code = u32(input), width = u32(input), advance = u32(input);
         if (code > 0x10ffff || (i && code <= glyphs_.back().code) || width < 1 || width > 192 || advance > 192 * 64)
             throw std::runtime_error("Invalid HUD font glyph metrics");
-        Glyph glyph{code, int(width), int(advance), std::vector<uint8_t>(width * cell_height_)};
-        bytes += glyph.pixels.size();
-        if (bytes > 1024 * 1024 || !input.read(reinterpret_cast<char*>(glyph.pixels.data()), glyph.pixels.size()))
+        const size_t size = size_t(width) * cell_height_, offset = staged.size();
+        if (offset + size > 1024 * 1024) throw std::runtime_error("Invalid HUD font bitmap data");
+        staged.resize(offset + size);
+        if (!input.read(reinterpret_cast<char*>(staged.data() + offset), std::streamsize(size)))
             throw std::runtime_error("Invalid HUD font bitmap data");
-        glyphs_.push_back(std::move(glyph));
+        glyphs_.push_back({code, int(width), int(advance), offset});
     }
+    ink_.assign(staged.begin(), staged.end());
     kerning_.resize(size_t(count) * count);
     for (auto& kern : kerning_) {
         uint8_t p[2];
@@ -90,7 +95,7 @@ canopy::AlphaSurface FontAtlas::rasterize(const std::string& text) const {
         const int x0 = int(std::floor(position));
         const float fraction = position - x0;
         for (int y = 0; y < out.height; ++y) for (int x = 0; x < g.width; ++x) {
-            const int alpha = g.pixels[size_t(y) * g.width + x];
+            const int alpha = ink_[g.offset + size_t(y) * g.width + x];
             for (int d = 0; d < 2; ++d) {
                 const int dest = x0 + x + d;
                 if (dest < 0 || dest >= width) continue;

@@ -1,8 +1,31 @@
 #include "perspective_text.hpp"
 #include <algorithm>
 #include <filesystem>
+#include <mutex>
 
 namespace kestrel_ui {
+namespace {
+// Beyond a working set of four sizes (what the menu or the HUD draws at one
+// UI Scaling), a size not drawn in the last 30 frames is let go. The HUD
+// draws all its text in each frame it renders, and a menu whose blade is
+// cached draws nothing but keeps its four.
+constexpr uint64_t kNativeFontIdleFrames=30;
+constexpr size_t kNativeFontsKept=4, kNativeFontsMost=8;
+std::mutex g_bank_mutex;
+std::map<std::string,std::weak_ptr<const FontAtlas>> g_bank;
+std::shared_ptr<const FontAtlas> shared_atlas(const std::string& path) {
+    std::lock_guard<std::mutex> lock(g_bank_mutex);
+    auto& slot=g_bank[path];
+    if(auto atlas=slot.lock())return atlas;
+    auto atlas=std::make_shared<const FontAtlas>(path);
+    slot=atlas;
+    return atlas;
+}
+}
+size_t PerspectiveText::loaded_fonts() {
+    std::lock_guard<std::mutex> lock(g_bank_mutex);
+    return size_t(std::count_if(g_bank.begin(),g_bank.end(),[](const auto& e){return !e.second.expired();}));
+}
 PerspectiveText::PerspectiveText(const std::string& path, int w, int h, size_t budget) : font_(path), width_(w), height_(h), budget_(budget) {
     auto directory=std::filesystem::path(path).parent_path();
     if(std::filesystem::is_directory(directory/"menu-fonts")) bank_=(directory/"menu-fonts").string();
@@ -12,8 +35,22 @@ const FontAtlas* PerspectiveText::native_font(float pixels) const {
     const int n=int(std::lround(pixels));
     if(bank_.empty() || n<8 || n>48)return nullptr;
     auto& font=native_fonts_[n];
-    if(!font)font=std::make_unique<FontAtlas>(bank_+"/font-"+std::to_string(n)+".kuf");
-    return font.get();
+    font.frame=frames_; font.used=++font_calls_;
+    if(font.atlas)return font.atlas.get();
+    font.atlas=shared_atlas(bank_+"/font-"+std::to_string(n)+".kuf");
+    // A text that begin_frame rarely runs for still holds no more than the
+    // most: the least recently asked for size not drawn in this frame goes
+    // (only this call uses an atlas pointer, and cached text keeps its own
+    // pixels). A frame drawing more sizes than that keeps them all, rather
+    // than reading one again from the card in the middle of the draw.
+    while(native_fonts_.size()>kNativeFontsMost) {
+        auto oldest=native_fonts_.end();
+        for(auto it=native_fonts_.begin();it!=native_fonts_.end();++it)
+            if(it->second.frame!=frames_ && (oldest==native_fonts_.end() || it->second.used<oldest->second.used))oldest=it;
+        if(oldest==native_fonts_.end())break;
+        native_fonts_.erase(oldest);
+    }
+    return font.atlas.get();
 }
 float PerspectiveText::canvas_advance(const std::string& text,float pixels) const {
     if(const auto* font=native_font(pixels*scale_))return font->advance(text);
@@ -33,6 +70,13 @@ void PerspectiveText::begin_frame() {
     while (cache_.size() > 96 || bytes_ > budget_) {
         auto victim = std::min_element(cache_.begin(), cache_.end(), [](const auto& a, const auto& b) { return a.second.used < b.second.used; });
         remove(victim);
+    }
+    // Cached text keeps its own pixels: no image refers to an atlas.
+    ++frames_;
+    while (native_fonts_.size() > kNativeFontsKept) {
+        auto oldest = std::min_element(native_fonts_.begin(), native_fonts_.end(), [](const auto& a, const auto& b) { return a.second.used < b.second.used; });
+        if (native_fonts_.size() <= kNativeFontsMost && frames_ - oldest->second.frame < kNativeFontIdleFrames) break;
+        native_fonts_.erase(oldest);
     }
 }
 float PerspectiveText::design_advance(const std::string& text, float size) const {

@@ -73,21 +73,34 @@ struct HudClient::Impl {
     bool setup = false;
     uint32_t changed = 0;
     hud_ipc::Frame stats;
+    // Renderers asked to end and not yet reaped. stop() never waits for one:
+    // a renderer stuck in the kernel (D state, under memory pressure) cannot
+    // exit until it leaves it, and a wait here would hold the UI as long.
+    struct Dying { pid_t pid; uint64_t since; bool killed; };
+    std::vector<Dying> dying;
     Impl(int w, int h, std::string a, std::string e) : width(w), height(h), assets(std::move(a)), executable(std::move(e)) { start(); }
-    ~Impl() { stop(); }
+    ~Impl() {
+        stop();
+        // At exit, a short wait; whatever is left is init's to reap.
+        for (int i = 0; i < 50 && !dying.empty(); ++i) { reap(monotonic_us()); if (!dying.empty()) usleep(10000); }
+    }
+    // SIGTERM first; SIGKILL 200 ms later; reaped whenever it has gone.
+    void reap(uint64_t now) {
+        for (auto it = dying.begin(); it != dying.end();) {
+            const pid_t r = waitpid(it->pid, nullptr, WNOHANG);
+            if (r == it->pid || (r < 0 && errno == ECHILD)) { it = dying.erase(it); continue; }
+            if (!it->killed && now - it->since > 200000) { kill(it->pid, SIGKILL); it->killed = true; }
+            ++it;
+        }
+    }
     void stop() {
         drop_images(images); images.clear(); buffer.reset(); layout = {}; releases.clear();
         front = -1; setup = false; last_sent.clear(); sent = accepted = 0;
         if (socket >= 0) { close(socket); socket = -1; }
         if (child > 0) {
             kill(child, SIGTERM);
-            bool reaped = false;
-            for (int i = 0; i < 100; ++i) {
-                const pid_t r = waitpid(child, nullptr, WNOHANG);
-                if (r == child || (r < 0 && errno == ECHILD)) { reaped = true; break; }
-                usleep(2000);
-            }
-            if (!reaped) { kill(child, SIGKILL); while (waitpid(child, nullptr, 0) < 0 && errno == EINTR) {} }
+            dying.push_back({child, monotonic_us(), false});
+            reap(monotonic_us());
             child = -1;
         }
         ++revision;
@@ -163,8 +176,12 @@ HudClient::~HudClient() = default;
 void HudClient::update(const HudData& data, uint64_t now) {
     auto& s = *impl_;
     s.changed = 0;
+    s.reap(now);
     if (s.socket < 0) {
         if (now < s.retry_at) return;
+        // One renderer at a time while memory is short: the next starts once
+        // the last has gone, or after 3 s if it will not go.
+        if (!s.dying.empty() && now - s.dying.front().since < 3000000) return;
         try { s.start(); } catch (const std::exception& e) { std::fprintf(stderr, "HUD restart: %s\n", e.what()); s.retry_at = now + 500000; return; }
     }
     try {

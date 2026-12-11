@@ -3,6 +3,7 @@
 #include "lvgl.h"
 #include <map>
 #include <memory>
+#include <array>
 #include <tuple>
 
 namespace kestrel_ui {
@@ -24,6 +25,7 @@ public:
     void collect_bounds(lv_area_t* area) { bounds_ = area; }
     size_t cached_bytes() const { return bytes_; }
     uint64_t rasterizations() const { return rasterizations_; }
+    static size_t loaded_fonts();
 private:
     using Key = std::tuple<std::string, std::array<float, 8>, int>;
     struct Cached {
@@ -31,9 +33,18 @@ private:
         lv_image_dsc_t image{};
         uint64_t used = 0;
     };
+    // The menu's native sizes, one atlas per pixel size from the bank on
+    // disk, shared by every PerspectiveText in the process. Each keeps the
+    // sizes it drew lately; begin_frame lets go of the rest, so moving UI
+    // Scaling through its range does not leave every size loaded.
+    // frame: the begin_frame count it was last drawn in; used: the call it
+    // was last asked for in, which tells apart sizes drawn in one frame.
+    struct NativeFont { std::shared_ptr<const FontAtlas> atlas; uint64_t frame = 0, used = 0; };
     const FontAtlas* native_font(float pixels) const;
     std::string bank_;
-    mutable std::map<int,std::unique_ptr<FontAtlas>> native_fonts_;
+    mutable std::map<int,NativeFont> native_fonts_;
+    mutable uint64_t font_calls_ = 0;
+    uint64_t frames_ = 0;
     FontAtlas font_;
     int width_, height_;
     float scale_=1;

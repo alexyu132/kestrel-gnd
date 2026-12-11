@@ -16,9 +16,13 @@ public:
     float advance(const std::string& text) const;
     canopy::AlphaSurface rasterize(const std::string& text) const;
 private:
-    struct Glyph { uint32_t code; int width, advance; std::vector<uint8_t> pixels; };
+    // Every glyph's ink in one buffer: one allocation per atlas, which glibc
+    // maps on its own and hands back whole when the atlas goes, instead of
+    // a hundred small blocks that leave holes in the heap.
+    struct Glyph { uint32_t code; int width, advance; size_t offset; };
     int pixels_=40, cell_height_=64, baseline_=48;
     std::vector<Glyph> glyphs_;
+    std::vector<uint8_t> ink_;
     std::vector<int16_t> kerning_;
     void load(std::istream& input);
     std::vector<size_t> indices(const std::string& text) const;
