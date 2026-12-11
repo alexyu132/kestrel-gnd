@@ -277,9 +277,9 @@ inline void normalize(Command& c) {
     } else if (auto* a = std::get_if<cmd::Binned544>(&c)) {
         a->on = a->on ? 1 : 0;
     } else if (auto* a = std::get_if<cmd::Debug540>(&c)) {
-        // TEMPORARY: variant 0-4, presets 0-3/0-3/0-2.
+        // TEMPORARY: variant 0-5, presets 0-3/0-3/0-2.
         const int v = a->packed & 7;
-        a->packed = (v > 4 ? 0 : v) | (a->packed & 0x1f8);
+        a->packed = (v > 5 ? 0 : v) | (a->packed & 0x1f8);
         if (((a->packed >> 7) & 3) > 2) a->packed &= ~(3 << 7);
     }
 }

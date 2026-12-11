@@ -53,7 +53,7 @@ inline constexpr Setting<int> ar8030_binned544{"ar8030_binned544", 0};
 // TEMPORARY debug540 (run 26 bench; REMOVE with the debug menu rows):
 // VIDEO > 540 Debug / Scaler Ratio / Scaler Enable / Scaler Out,
 // packed: variant bits 0-2 (0 OFF normal, 1 SCALER, 2 BIN GATE,
-// 3 BINNED 544, 4 WIDTH-LIE), ratio preset bits 3-4, enable preset
+// 3 BINNED 544, 4 WIDTH-LIE, 5 ROW-BIN), ratio preset bits 3-4, enable preset
 // bits 5-6, out-geom preset bits 7-8. 0 is the normal scaler path.
 // Sent once its info says debug540=1.
 inline constexpr Setting<int> ar8030_debug540{"ar8030_debug540", 0};

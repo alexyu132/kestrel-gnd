@@ -100,9 +100,9 @@ static const int kArBinned544Count = 2;
 // TEMPORARY debug540 rows (REMOVE with the debug menu): variant and
 // the raw scaler register poke presets. Packed in ar8030_debug540:
 // variant bits 0-2, ratio 3-4, enable 5-6, out-geom 7-8.
-static const int kArDebug540Vals[]        = { 0, 1, 2, 3, 4 };
-static const char* kArDebug540Labels[]    = { "OFF", "SCALER", "BIN GATE", "BINNED 544", "WIDTH-LIE" };
-static const int kArDebug540Count = 5;
+static const int kArDebug540Vals[]        = { 0, 1, 2, 3, 4, 5 };
+static const char* kArDebug540Labels[]    = { "OFF", "SCALER", "BIN GATE", "BINNED 544", "WIDTH-LIE", "ROW-BIN" };
+static const int kArDebug540Count = 6;
 static const int kArScalerRatioVals[]     = { 0, 1, 2, 3 };
 static const char* kArScalerRatioLabels[] = { "TEMPLATE", "1:1", "2:1", "4:1" };
 static const int kArScalerRatioCount = 4;
