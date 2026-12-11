@@ -7,6 +7,7 @@
 #include "display/clock_lock.hpp"
 #include "display/commit_lead.hpp"
 #include "display/genlock_guard.hpp"
+#include "display/pacing_stats.hpp"
 #include "display/slack_floor.hpp"
 #include "base/ltrace.hpp"
 #include "base/scheduling_helper.hpp"
@@ -344,6 +345,16 @@ class Ar9311Screen final : public PlaneScreen {
     std::atomic<uint64_t> degrade_grace_until_us_{0};
     unsigned degrade_torn_ = 0;           // run thread only, per second
     unsigned degrade_refused_ = 0;        // run thread only, per second
+    // Pacing/span/duty measurement (display/pacing_stats.hpp), printed
+    // on the screen-lock line. LOGGING ONLY - no control loop reads
+    // these. pacing_/duty_ are run-thread only; span_ is written by
+    // the decoder thread in queue_frame and read on the run thread,
+    // so its fields ride atomics (single writer, approximate EWMA).
+    display::PacingStats pacing_;
+    bool pacing_racing_ = false;  // ready event pacing_ is fed with
+    display::DegradedDuty duty_;
+    std::atomic<double> span_ewma_us_{-1};
+    std::atomic<uint64_t> span_last_us_{0};
     // Racing is live: the mode is on and degraded mode has not suspended
     // it. The decoder thread reads this in queue_frame.
     bool racing_live() const { return beam_race_.load() && !beam_degraded_.load(); }
@@ -649,6 +660,10 @@ class Ar9311Screen final : public PlaneScreen {
         }
         if (!source.empty() && source != source_) {
             source_ = source;
+            pacing_.discontinuity();  // another air unit: new measurement session
+            duty_.reset();
+            span_ewma_us_.store(-1);
+            span_last_us_.store(0);
             cam_reanchor_ = true;  // another air unit: its pts are another clock
             slack_p01_samples_.clear();  // another air unit's spread
             const auto it = saved_rates_.find(source_);
@@ -679,6 +694,16 @@ class Ar9311Screen final : public PlaneScreen {
         if (std::fabs(interval / refresh_us_ - 1) > 0.03) { degrade_torn_ = degrade_refused_ = 0; set_in_order(false); cam_lock_bad_second(); return; }
         cam_bad_s_ = 0;
         const double P = refresh_us_, V = double(vblank_us);
+        // Measurement only: ready-interval pacing for this judged
+        // second, and the degraded duty tally. A ready-event change
+        // (racing/degraded toggle) is a discontinuity, so strip-0 and
+        // whole-picture intervals never mix in one window.
+        if (racing_live() != pacing_racing_) {
+            pacing_.discontinuity();
+            pacing_racing_ = racing_live();
+        }
+        for (const uint64_t r : ready) pacing_.add_ready(r, P);
+        duty_.judged_second(beam_degraded_.load());
         std::vector<double> slacks;
         slacks.reserve(ready.size());
         // The lead the commit deadline uses, read once for the whole
@@ -1068,14 +1093,24 @@ class Ar9311Screen final : public PlaneScreen {
                 std::snprintf(beam_state, sizeof(beam_state), "%s degraded %llds left",
                               beam_tear_ ? "tear" : "on", remain_s);
             } else std::snprintf(beam_state, sizeof(beam_state), "%s", beam_tear_ ? "tear" : "on");
-            printf("screen lock: slack min %.0f p01 %.0f p05 %.0f p50 %.0f p95 %.0f us (target %.0f), trim %+.1f ppm, camera %+.1f ppm%s, refresh %.2f us, off-median %u, late flips %u, replaced %u, in order %us (held dropped %u), beam %s shown %llu adopted %llu late %llu refused %llu, latency %.0f ms, genlock %s, n3 %s, camlock %s\n",
+            const auto pacing = pacing_.finalize();
+            const double span_us = span_last_us_.load() &&
+                    now >= span_last_us_.load() && now - span_last_us_.load() <= 10000000
+                ? span_ewma_us_.load() : -1;
+            printf("screen lock: slack min %.0f p01 %.0f p05 %.0f p50 %.0f p95 %.0f us (target %.0f), trim %+.1f ppm, camera %+.1f ppm%s, refresh %.2f us, off-median %u, late flips %u, replaced %u, in order %us (held dropped %u), beam %s shown %llu adopted %llu late %llu refused %llu, latency %.0f ms, genlock %s, n3 %s, camlock %s, pacing n %u int p50 %.0f p95 %.0f sd %.0f us late %u burst %u gaps %u, span %.1f ms, degraded duty %.1f%% (%llu/%llu s, %u trips)\n",
                    lock_slacks_.front(), at(0.01), at(0.05), at(0.5), at(0.95), shown_target_us, ppm,
                    clock_lock_.base_ppm(), clock_lock_.estimated() ? "" : " (not yet)", P, lock_late_,
                    lock_missed_vblanks_, lock_replaced_.exchange(0), in_order_s_, held_dropped_.exchange(0),
                    beam_state, (unsigned long long)early_shown_.exchange(0),
                    (unsigned long long)early_adopted_.exchange(0),
                    (unsigned long long)early_late_.exchange(0),
-                   (unsigned long long)early_refused_.exchange(0), double(latency_ms), gl_state, n3_state, cam_state);
+                   (unsigned long long)early_refused_.exchange(0), double(latency_ms), gl_state, n3_state, cam_state,
+                   pacing.n, pacing.p50_us, pacing.p95_us, pacing.sd_us,
+                   pacing.late, pacing.burst, pacing.gaps,
+                   span_us >= 0 ? span_us / 1000.0 : -1.0,
+                   duty_.duty_pct(),
+                   (unsigned long long)duty_.degraded_s(),
+                   (unsigned long long)duty_.judged_s(), duty_.trips());
             lock_missed_vblanks_ = 0;
             in_order_s_ = 0;
             lock_slacks_.clear();
@@ -1096,6 +1131,7 @@ class Ar9311Screen final : public PlaneScreen {
         if (beam_race_ && now >= degrade_grace_until_us_.load()) {
             if (!beam_degraded_ && (degrade_torn_ > 2 || degrade_refused_ > 1)) {
                 beam_degraded_.store(true);
+                duty_.trip();
                 const int hold_s = degraded_hold_s_.load();
                 degrade_until_us_ = now + (uint64_t)hold_s * 1000000ULL;
                 clock_lock_.set_beam_race(false);
@@ -1498,6 +1534,19 @@ class Ar9311Screen final : public PlaneScreen {
                 while (held_.size() > 1) { held_.pop_front(); ++held_dropped_; }
             }
             const uint64_t frame_cap_air_us = frame->cap_air_us;   // before the move: frame is null after it
+            // Span measurement only: an early picture's bottom ETA less
+            // its strip-0 decode stamp is the strips' span EWMA the
+            // beam gate races. Logged on the screen-lock line.
+            if (early && frame->bottom_eta_us) {
+                const uint64_t eta = frame->bottom_eta_us->load();
+                if (eta != ~uint64_t(0) && eta > frame->dec_end_ts &&
+                    eta - frame->dec_end_ts < 16667) {
+                    const double sample = double(eta - frame->dec_end_ts);
+                    const double cur = span_ewma_us_.load();
+                    span_ewma_us_.store(cur >= 0 ? cur + 0.25 * (sample - cur) : sample);
+                    span_last_us_.store(clock_us());
+                }
+            }
             latest_ = std::move(frame);
             latest_taken_ = false;
             // The lock follows the event the deadline is set from: the first
