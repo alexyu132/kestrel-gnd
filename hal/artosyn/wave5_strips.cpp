@@ -475,7 +475,12 @@ void Wave5Strips::source_change(int k) {
 }
 
 void Wave5Strips::free_slots() {
+    // A finished slot's mapping and DMA-BUF go with its owner, when the last
+    // picture shown from it lets go (the screen, a thumbnail being taken):
+    // unmapping here would leave those reading freed memory. A slot left
+    // half made by alloc_slots has no owner yet and is undone here.
     for (Slot& s : slot_) {
+        if (s.owner) continue;
         if (s.map) munmap(s.map, layout_.bytes());
         if (s.fd >= 0) close(s.fd);
     }
@@ -549,7 +554,13 @@ bool Wave5Strips::alloc_slots(int count) {
         // Black, for rows no strip writes (none, but a picture given up).
         memset(s.map, 0x10, (size_t)layout_.w * layout_.hp);
         memset(s.map + layout_.plane[1], 0x80, (size_t)layout_.w * layout_.hp / 2);
-        s.owner = std::make_shared<int>(0);
+        uint8_t* const mapped = s.map;
+        const int exported = s.fd;
+        s.owner = std::shared_ptr<int>(new int(0), [mapped, exported, bytes](int* p) {
+            munmap(mapped, bytes);
+            close(exported);
+            delete p;
+        });
     }
     epoch_ = 0x80000000u | (++s_epoch & 0x7fffffffu);
     return true;

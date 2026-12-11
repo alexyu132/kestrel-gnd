@@ -15,4 +15,11 @@ constexpr uint32_t kCapacity = 4 * 1024 * 1024;
 
 bus::PicturePool& get();
 
+// Hands back to the kernel the pages of every buffer from KEEP on that is
+// free and was used since the last call. A stall or a relink fills buffers
+// past the few that steady video cycles through; without this each keeps
+// its largest picture's pages for the rest of the session. Returns how many
+// buffers it emptied.
+int trim(int keep);
+
 }  // namespace video_pool

@@ -2,6 +2,7 @@
 #include <atomic>
 // Shared native AR9311 composition root: existing radio, software HUD, platform media.
 #include "base/ltrace.hpp"
+#include "base/video_pool.hpp"
 #include "display/mode_trial.hpp"
 #include "dvr/format_card.hpp"
 #include "display/settings.hpp"
@@ -445,7 +446,7 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
         // the DVR tab opens; a first OK arms it, a second within 5 s starts it.
         dvr::format_card::Result format_info=dvr::format_card::check();
         std::string temperature_path, supply_path;
-        uint64_t temperature_next=0,temperature_search=0;
+        uint64_t temperature_next=0,temperature_search=0,pool_trim_next=0;
         uint64_t format_armed_until=0,format_armed_at=0;
         int format_armed_tab=-1,format_armed_row=-1;
         bool formatting=false;
@@ -768,6 +769,9 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
             // Its supply too, where the board's device tree names the ADC
             // channel: ar9311_temp's in0_input (Ascent VRX), or vin_hwmon's
             // (P1 ground units), millivolts; RX SUPPLY on the HUD.
+            // Video buffers a stall or a relink filled go back to the kernel
+            // once free again; steady video cycles through the first few.
+            if(now>=pool_trim_next) {pool_trim_next=now+5000000;video_pool::trim(8);}
             if(now>=temperature_next) {
                 temperature_next=now+1000000;
                 if(temperature_path.empty() && now>=temperature_search) {

@@ -209,6 +209,14 @@ void VdecV4l2::enqueue(const uint8_t *data, int len, const bus::PictureRef *pic,
     ready_ = true;
     wake();
 }
+void VdecV4l2::pause_input(bool on) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (paused_ && !on) {
+        const uint64_t now = now_us();
+        for (auto& p : packets_) p.timing.decode_start_us = now;
+    }
+    paused_ = on;
+}
 void VdecV4l2::run_frame() {
     try {
         decode();
@@ -283,14 +291,42 @@ void VdecV4l2::decode() {
                     std::lock_guard<std::mutex> lock(mutex_);
                     if (packets_.empty())
                         break;
+                    // Too old by the time the decoder can take it (it was
+                    // stalled, or nothing came after to push it out): the
+                    // queue goes, as enqueue() does it, and decoding starts
+                    // again at a keyframe - never a picture seconds late.
+                    const uint64_t age = now_us() - packets_.front().timing.decode_start_us;
+                    if (!offline_ && !paused_ && age > pending_age_us) {
+                        const auto overflows = ++overflows_;
+                        if (overflows == 1 || overflows % 10 == 0)
+                            fprintf(stderr, "v4l2: queue stale=%llu pending=%zu oldest=%.1fms; waiting for keyframe\n",
+                                    (unsigned long long)overflows, packets_.size(), age / 1000.0);
+                        if (age > peak_wait_us_) peak_wait_us_ = age;
+                        dropped_ += packets_.size();
+                        packets_.clear();
+                        ready_ = false;
+                        break;
+                    }
                     p = std::move(packets_.front());
                     packets_.pop_front();
                 }
                 const auto wait = now_us() - p.timing.decode_start_us;
                 if (wait > peak_wait_us_) peak_wait_us_ = wait;
                 const size_t used = p.size();
-                if (used > out[i]->size)
-                    throw std::runtime_error("compressed frame exceeds driver buffer");
+                if (used > out[i]->size) {
+                    // A picture the driver's buffer cannot take is dropped,
+                    // not the decoder: the next keyframe starts it again.
+                    std::lock_guard<std::mutex> lock(mutex_);
+                    const auto oversized = ++oversized_;
+                    if (oversized == 1 || oversized % 10 == 0)
+                        fprintf(stderr, "v4l2: picture of %zu bytes over the %zu-byte buffer dropped (%llu); waiting for keyframe\n",
+                                used, size_t(out[i]->size), (unsigned long long)oversized);
+                    ++dropped_;
+                    dropped_ += packets_.size();
+                    packets_.clear();
+                    ready_ = false;
+                    break;
+                }
                 // Parameter sets first (a keyframe), then the picture: from the
                 // pool where it was held, which this packet then lets go of.
                 memcpy(out[i]->ptr, p.bytes.data(), p.bytes.size());

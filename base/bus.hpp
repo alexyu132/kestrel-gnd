@@ -240,6 +240,7 @@ public:
         while (f) {
             const int i = __builtin_ctzll(f);
             if (free_.compare_exchange_weak(f, f & ~(1ull << i), std::memory_order_acq_rel)) {
+                used_.fetch_or(1ull << i, std::memory_order_relaxed);
                 PictureBuf& b = bufs_[i];
                 b.len = 0; b.pts = 0; b.keyframe = false; b.whole = -1;
                 b.refs.store(1, std::memory_order_relaxed);
@@ -250,11 +251,32 @@ public:
         return PictureRef();
     }
     void release(PictureBuf* b) { free_.fetch_or(1ull << b->index, std::memory_order_release); }
+    // Each buffer from FIRST on that is free and was handed out since the
+    // last call: held out of the free set while fn(base, bytes) runs, so
+    // nothing acquires it meanwhile. Returns how many fn saw. For a pool on
+    // plain memory to hand pages back (video_pool::trim).
+    template <class F> int each_idle_used(int first, F&& fn) {
+        int n = 0;
+        for (int i = first < 0 ? 0 : first; i < 64 && bufs_[i].base; i++) {
+            const uint64_t bit = 1ull << i;
+            if (!(used_.load(std::memory_order_relaxed) & bit)) continue;
+            uint64_t f = free_.load(std::memory_order_acquire);
+            bool held = false;
+            while ((f & bit) && !(held = free_.compare_exchange_weak(f, f & ~bit, std::memory_order_acq_rel))) {}
+            if (!held) continue;
+            used_.fetch_and(~bit, std::memory_order_relaxed);
+            fn(bufs_[i].base, size_t(bufs_[i].headroom) + bufs_[i].cap);
+            free_.fetch_or(bit, std::memory_order_release);
+            ++n;
+        }
+        return n;
+    }
     int free_count() const { return __builtin_popcountll(free_.load(std::memory_order_relaxed)); }
     uint64_t empty_count() const { return empty_.load(std::memory_order_relaxed); }
 private:
     PictureBuf bufs_[64];
     std::atomic<uint64_t> free_{0};
+    std::atomic<uint64_t> used_{0};      // handed out since each_idle_used last saw it
     std::atomic<uint64_t> empty_{0};
 };
 

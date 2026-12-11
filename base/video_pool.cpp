@@ -3,6 +3,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <sys/mman.h>
+#include <unistd.h>
+#include <cstdint>
 
 namespace video_pool {
 
@@ -20,6 +22,16 @@ bus::PicturePool& get() {
         return new bus::PicturePool((uint8_t*)mem, kPictures, kCapacity, 0);
     }();
     return *pool;
+}
+
+int trim(int keep) {
+    static const size_t page = size_t(sysconf(_SC_PAGESIZE));
+    return get().each_idle_used(keep, [](uint8_t* base, size_t bytes) {
+        // Whole pages inside the buffer only: its neighbours are not ours.
+        const uintptr_t start = (uintptr_t(base) + page - 1) & ~(page - 1);
+        const uintptr_t end = (uintptr_t(base) + bytes) & ~(page - 1);
+        if (end > start) madvise(reinterpret_cast<void*>(start), end - start, MADV_DONTNEED);
+    });
 }
 
 }  // namespace video_pool

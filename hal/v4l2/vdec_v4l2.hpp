@@ -27,7 +27,8 @@ class VdecV4l2 final : public Vdec {
     uint64_t held() const { return held_.load(); }       // pictures queued by reference
     uint64_t copied() const { return copied_.load(); }   // pictures fed by reference but copied
     bool failed() const override { return failed_.load(); }
-    void pause_input(bool on) override { paused_=on; }
+    // Resuming restamps what waited: a pause is not age (the stale rule).
+    void pause_input(bool on) override;
 
   private:
     // What goes into one OUTPUT buffer: bytes (a keyframe's parameter sets,
@@ -57,6 +58,6 @@ class VdecV4l2 final : public Vdec {
     std::atomic<bool> ready_{false}, failed_{false}, quit_{false};
     std::atomic<bool> paused_{false};
     std::atomic<uint64_t> frames_{0}, dropped_{0}, last_frame_us_{0};
-    std::atomic<uint64_t> overflows_{0}, capture_errors_{0}, peak_pending_{0}, peak_wait_us_{0};
+    std::atomic<uint64_t> overflows_{0}, oversized_{0}, capture_errors_{0}, peak_pending_{0}, peak_wait_us_{0};
     std::atomic<uint64_t> held_{0}, copied_{0};
 };
