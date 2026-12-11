@@ -106,7 +106,7 @@ class ClockLock {
     ClockLock(const ClockLock& o)
         : c_(o.c_), trim_(o.trim_), base_(o.base_), have_(o.have_), estimated_(o.estimated_),
           last_t_(o.last_t_), last_slack_(o.last_slack_), phase_(o.phase_), integral_(o.integral_),
-          updates_(o.updates_), history_(o.history_) {
+          escape_dir_(o.escape_dir_), updates_(o.updates_), history_(o.history_) {
         beam_race_.store(o.beam_race_.load());
     }
     ClockLock& operator=(const ClockLock& o) {
@@ -121,6 +121,7 @@ class ClockLock {
         last_slack_ = o.last_slack_;
         phase_ = o.phase_;
         integral_ = o.integral_;
+        escape_dir_ = o.escape_dir_;
         updates_ = o.updates_;
         history_ = o.history_;
         return *this;
@@ -166,7 +167,19 @@ class ClockLock {
         const double fine_slew = c_.fine_slew_ppm_per_s.load();
         const double max_drift = c_.max_drift_ppm.load();
         const double gain = c_.gain_per_s.load();
-        const double err = target_us() - slack_us;
+        double err = target_us() - slack_us;
+        // Near the 0 / refresh_us wrap boundary, phase jitter can flip slack
+        // across 0 and reverse err's sign every second, pinning the loop on
+        // the worst phase. Latch one escape direction until clear of the edge.
+        // (Upstream f23dfe8's wrap-escape latch, both presets; its 2:1
+        // cadence, per-ratio rates and unconditional slew are not taken.)
+        const double edge = refresh_us * 0.15;
+        if (slack_us < edge || slack_us > refresh_us - edge) {
+            if (escape_dir_ == 0) escape_dir_ = (err >= 0) ? 1 : -1;
+            err = escape_dir_ * (refresh_us * 0.5);
+        } else if (std::fabs(err) < refresh_us * 0.30) {
+            escape_dir_ = 0;
+        }
         const double room = std::sqrt(2 * slew * std::fabs(err)) * 0.7;
         const double drift =
             std::copysign(std::min({max_drift, room, gain * std::fabs(err)}), err);
@@ -192,13 +205,13 @@ class ClockLock {
     // picks the new gain and slew up at its next one-second update - no
     // link-up or restart. Standard is today's values (gain 0.02/s, slew
     // 4/1 ppm/s, drift cap 200 ppm); Fast is the test branch's (gain
-    // 0.06/s, slew 20/2 ppm/s, drift cap 500 ppm). The 0.05 estimate blend
+    // 0.06/s, slew 40/2 ppm/s, drift cap 500 ppm). The 0.05 estimate blend
     // and the +-2500 ppm trim cap are unchanged in both presets, as are
     // the 5 s window and min_samples 4.
     void set_fast_settle(bool fast) {
         if (fast) {
             c_.gain_per_s.store(0.06);
-            c_.slew_ppm_per_s.store(20.0);
+            c_.slew_ppm_per_s.store(40.0);
             c_.fine_slew_ppm_per_s.store(2.0);
             c_.max_drift_ppm.store(500);
         } else {
@@ -232,6 +245,7 @@ class ClockLock {
     void reset() {
         have_ = false;
         estimated_ = false;
+        escape_dir_ = 0;
         history_.clear();
         updates_ = 0;
     }
@@ -265,6 +279,7 @@ class ClockLock {
     bool have_ = false, estimated_ = false;
     std::atomic<bool> beam_race_{false};
     double last_t_ = 0, last_slack_ = 0, phase_ = 0, integral_ = 0;
+    int escape_dir_ = 0;
     unsigned updates_ = 0;
     std::deque<Sample> history_;
 };

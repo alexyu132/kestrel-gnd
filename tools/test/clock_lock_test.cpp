@@ -129,13 +129,13 @@ int main() {
 
     // Fast Settle: the trim-step retune, same camera and seed as the first
     // run. Settles sooner, still lands on the camera's rate, and never
-    // steps faster than its own 20 ppm/s slew.
+    // steps faster than its own 40 ppm/s slew.
     auto d = run(400, 12000, 0, 1500, 500, 1, true);
     report("fast settle, camera 400 ppm slow", d);
     CHECK(d.settle_s >= 0 && d.settle_s < a.settle_s, "fast settles sooner than standard (%.0f vs %.0f)", d.settle_s, a.settle_s);
     CHECK(std::fabs(d.final_slack - kTarget) < 400, "fast: slack at the target (%.0f)", d.final_slack);
     CHECK(std::fabs(d.final_trim - 400) < 5, "fast: trim at the camera's rate (%.1f)", d.final_trim);
-    CHECK(d.max_step <= 20.0001, "fast: never faster than its 20 ppm/s slew (%.3f)", d.max_step);
+    CHECK(d.max_step <= 40.0001, "fast: never faster than its 40 ppm/s slew (%.3f)", d.max_step);
     CHECK(d.crossings_late == 0, "fast: no picture past the deadline once settled (%d)", d.crossings_late);
 
     // Toggling Fast Settle live: the slew cap follows the toggle at once.
@@ -143,10 +143,25 @@ int main() {
         display::ClockLock k2(0);
         k2.set_fast_settle(true);
         double t1 = k2.update(0, 12000, 16667);  // far from the target: a full-slew step
-        CHECK(std::fabs(t1) <= 20.0001 && std::fabs(t1) > 4.0, "fast steps up to its 20 ppm/s slew (%.2f)", t1);
+        CHECK(std::fabs(t1) <= 40.0001 && std::fabs(t1) > 20.0, "fast steps up to its 40 ppm/s slew (%.2f)", t1);
         k2.set_fast_settle(false);
         double t2 = k2.update(1, 12000, 16667);
         CHECK(std::fabs(t2 - t1) <= 4.0001, "back to standard, steps capped at 4 ppm/s (%.2f)", t2 - t1);
+    }
+
+    // Wrap-escape latch (upstream f23dfe8): slack jittering across the
+    // 0 / refresh wrap flips err's sign every second; the latch holds the
+    // first escape direction, so the trim keeps moving one way.
+    {
+        display::ClockLock k3(0);
+        double prev = 0;
+        bool one_way = true;
+        for (int s = 0; s < 3; ++s) {
+            const double trim = k3.update(s, s % 2 ? 16467 : 200, 16667);
+            if (trim <= prev) one_way = false;
+            prev = trim;
+        }
+        CHECK(one_way, "wrap latch: trim escapes one way across the wrap (%.2f)", prev);
     }
 
     if (failures) std::printf("%d failure(s)\n", failures);

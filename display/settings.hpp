@@ -74,7 +74,7 @@ inline constexpr Setting<int> genlock{"genlock", 0};
 // on, genlock stands down: exactly one loop owns the camera VTS.
 inline constexpr Setting<int> tdd_phase{"tdd_phase", 0};
 // Fast Settle (DISPLAY > ADVANCED): the clock lock's trim-step retune
-// (display/clock_lock.hpp) - gain 0.02 -> 0.06/s, slew 4/1 -> 20/2 ppm/s,
+// (display/clock_lock.hpp) - gain 0.02 -> 0.06/s, slew 4/1 -> 40/2 ppm/s,
 // drift cap 200 -> 500 ppm - so the panel lock settles in ~35-47 s instead
 // of ~90-150 s. 0 Standard (today's values), 1 Fast. Applies live: the
 // running lock picks the new gain and slew up at its next one-second
