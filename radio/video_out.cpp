@@ -406,6 +406,7 @@ bool VideoOut::nal(const uint8_t* nal, size_t len, uint64_t recv_us, SliceHeader
                     au_times_ = std::make_shared<SliceTimes>();
                     au_times_->height = pt.height;
                     au_times_->frame_cap_us = pt.frame_cap_us;
+                    au_times_->cap_air_us = pt.cap_us;
                     au_times_->readout_us = pt.readout_us;
                     au_times_->exposure_us = pt.exposure_us;
                     au_times_->key = keyframe_nal(codec_, nal_type);

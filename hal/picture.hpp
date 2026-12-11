@@ -14,6 +14,7 @@ static constexpr uint32_t kAirUnknown = 0xFFFFFFFFu;
 
 struct DecodedUnit{
     uint64_t pts;
+    uint64_t cap_air_us = 0;  // capture stamp, air clock (0: unknown)
     uint32_t width;
     uint32_t height;
     uint64_t recv_ts;

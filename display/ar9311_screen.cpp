@@ -1497,7 +1497,7 @@ class Ar9311Screen final : public PlaneScreen {
                 held_.push_back(frame);
                 while (held_.size() > 1) { held_.pop_front(); ++held_dropped_; }
             }
-            const uint64_t frame_pts = frame->pts;   // before the move: frame is null after it
+            const uint64_t frame_cap_air_us = frame->cap_air_us;   // before the move: frame is null after it
             latest_ = std::move(frame);
             latest_taken_ = false;
             // The lock follows the event the deadline is set from: the first
@@ -1505,7 +1505,7 @@ class Ar9311Screen final : public PlaneScreen {
             if (clock_lock_on_ && ready_us_.size() < 1024 && early == racing_live()) {
                 const uint64_t ready = clock_us();
                 ready_us_.push_back(ready);
-                ready_pairs_.push_back({frame_pts, ready});
+                ready_pairs_.push_back({frame_cap_air_us, ready});  // air-clock capture stamp, not picture number
             }
         }
         wake_.notify_all();

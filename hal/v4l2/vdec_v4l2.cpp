@@ -469,6 +469,7 @@ void VdecV4l2::decode() {
                     frame->tx_processing_delay_us = st.tx_processing_delay_us;
                     frame->is_keyframe = st.is_keyframe;
                     frame->slices = st.slices;
+                    if (st.slices) frame->cap_air_us = st.slices->cap_air_us;
                     stamps.erase(at);
                 }
                 if (ltrace::on()) ltrace::rec(ltrace::kDecOut, frame->dec_end_ts, uint32_t(frame->pts), 0);

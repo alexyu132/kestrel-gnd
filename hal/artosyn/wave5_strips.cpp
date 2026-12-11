@@ -882,6 +882,8 @@ void Wave5Strips::emit_early(Slot& s, uint64_t now) {
         auto st = std::make_shared<SliceTimes>();
         st->height = l.h;
         st->frame_cap_us = t0->frame_cap_us;
+        st->cap_air_us = t0->cap_air_us;
+        du->cap_air_us = t0->cap_air_us;
         st->readout_us = t0->readout_us;
         st->exposure_us = t0->exposure_us;
         st->key = key;
@@ -960,6 +962,8 @@ void Wave5Strips::finish(Slot& s) {
         auto st = std::make_shared<SliceTimes>();
         st->height = l.h;
         st->frame_cap_us = t0->frame_cap_us;
+        st->cap_air_us = t0->cap_air_us;
+        du->cap_air_us = t0->cap_air_us;
         st->readout_us = t0->readout_us;
         st->exposure_us = t0->exposure_us;
         st->key = key;

@@ -79,6 +79,10 @@ void Ar8030Link::check_air_modes() {
     for (int i = 0; i < sky::kFpvModeCount; i++) {
         const sky::VideoMode &m = sky::kFpvModes[i];
         if (m.w != sky_cfg.ch0_w || m.h != sky_cfg.ch0_h || m.fps != sky_cfg.ch0_fps) continue;
+        // Listed-only modes (540p60) are judged only once info has
+        // arrived: announce-before-info otherwise fell back to
+        // 1080p100 and switched geometry mid-session.
+        if (m.listed_only && !air_info_seen_) return;
         if (said ? (modes >> i & 1) : (!m.listed_only && !(m.need & known & ~have))) break;
         const int d = said ? sky::fallback_mode_index(modes, m.w, m.h) : sky::default_fpv_mode_index();
         if (d < 0) break;
@@ -960,7 +964,7 @@ void Ar8030Link::apply_video_mode() {
 void Ar8030Link::note_air_version(const uint8_t *pl, size_t n) {
     if (n < 8) return;
     const bool ka = pl[1] == 'K' && pl[2] == 'A';
-    if (n >= 14) {
+    if (n >= 15) {
         // Bytes 9, 11, 13: the stock firmware's APP_VERSION; 5: the board-ID
         // version (kestrel-air sends them as stock does).
         {
