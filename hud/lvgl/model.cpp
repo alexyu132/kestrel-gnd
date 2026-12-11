@@ -167,6 +167,14 @@ std::vector<MenuRow> Model::rows(uint64_t now) const {
                 "960x540 scaler output alone) and the safe default. A/B it at 540p: edges and "
                 "field of view, sharpness, the air log's extent check and binning_filter "
                 "readback. Applies LIVE; if the picture breaks, flip it back OFF."));
+        if (backend.controls.count("Binned 544"))
+            result.insert(result.begin() + at++, unavailable("Binned 544", "Binned 544",
+                "Bench variant of 540p: OFF is the CVISP scaler 960x540 from the full "
+                "1920x1080 readout. ON loads the sensor 2x2-binned at 960x544 (a "
+                "multiple-of-8 height; 540 is not) at the NEXT 540p selection - select "
+                "1080p, then 540p again - and the encoder crops 544 to 540. Tests "
+                "whether the ISP refused binned 960x540 over height alignment. "
+                "Fail-fast to 1080p if it does not start."));
         if (backend.controls.count("Ring Cap"))
             result.insert(result.begin() + at++, unavailable("Ring Cap", "Ring Cap",
                 "Bound how long encoded video may queue on the air unit before it is sent. "

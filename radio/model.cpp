@@ -59,6 +59,10 @@ Ticket EncoderPart::set_binning_filter(int on) {
     const CommandMsg m = m_.post(cmd::BinningFilter{on});
     return ticket(m, std::get<cmd::BinningFilter>(m.c).on);
 }
+Ticket EncoderPart::set_binned544(int on) {
+    const CommandMsg m = m_.post(cmd::Binned544{on});
+    return ticket(m, std::get<cmd::Binned544>(m.c).on);
+}
 
 Ticket EncoderPart::set_race_mode(int mode) {
     const CommandMsg m = m_.post(cmd::RaceMode{mode});
@@ -150,6 +154,8 @@ void Model::save(Settings& s, const Command& c) {
         s.set(setting::ar8030_ring_cap_ms, a->ms);         // sent when its info says ringcap=1
     } else if (const auto* a = std::get_if<cmd::BinningFilter>(&c)) {
         s.set(setting::ar8030_binning_filter, a->on);     // sent when its info says binningfilter=1
+    } else if (const auto* a = std::get_if<cmd::Binned544>(&c)) {
+        s.set(setting::ar8030_binned544, a->on);          // sent when its info says binned544=1
     } else if (const auto* a = std::get_if<cmd::RaceMode>(&c)) {
         s.set(setting::ar8030_race_mode, a->mode);         // actuated only where its info says race=1
     } else if (const auto* a = std::get_if<cmd::MaxBandwidth>(&c)) {
@@ -247,6 +253,7 @@ void Model::held(const State& h) {
     encoder_s_.early_strip_frac = h.early_strip_frac;
     encoder_s_.ring_cap_ms = h.ring_cap_ms;
     encoder_s_.binning_filter = h.binning_filter;
+    encoder_s_.binned544 = h.binned544;
     encoder_s_.race_mode = h.race_mode;
     encoder_s_.race_rung = h.race_rung;
     encoder_s_.race_score = h.race_score;

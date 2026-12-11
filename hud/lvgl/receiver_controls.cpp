@@ -129,6 +129,9 @@ void ReceiverControls::update(BackendState& state, uint64_t now) {
     // Binning Filter: only where the air unit takes it live (binningfilter=1).
     if(linked && u.binning_filter)
         choice("Binning Filter",e.binning_filter,true,true,table(air::kArBinningVals,air::kArBinningLabels,air::kArBinningCount));
+    // Binned 544: only where the air unit takes it (binned544=1).
+    if(linked && u.binned544)
+        choice("Binned 544",e.binned544,true,true,table(air::kArBinned544Vals,air::kArBinned544Labels,air::kArBinned544Count));
     // Race Mode: always listed and editable (OFF must be reachable
     // before/without a link); actuation needs race=1, and the reason
     // says truthfully when it cannot actuate.
@@ -207,6 +210,7 @@ std::string ReceiverControls::apply(const std::string& id,int value,uint64_t now
     else if(id=="Early Strip") encoder_.set_early_strip_frac(value);
     else if(id=="Ring Cap") encoder_.set_ring_cap(value);
     else if(id=="Binning Filter") encoder_.set_binning_filter(value);
+    else if(id=="Binned 544") encoder_.set_binned544(value);
     else if(id=="Race Mode") encoder_.set_race_mode(value);
     else if(id=="Max Exposure") encoder_.set_max_exposure(value);
     else if(id=="Anti-Flicker") encoder_.set_antiflicker(value);

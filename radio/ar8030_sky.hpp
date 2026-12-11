@@ -129,6 +129,11 @@ enum Cmd : uint8_t {
                                   // says binningfilter=1 in its info; live, no
                                   // channel recreate. 0x4d is the next free
                                   // command (0x40..0x4c are taken).
+    CMD_KA_BINNED544      = 0x4e,  // u8 on (1) or off (0): the bench binned
+                                  // 960x544 variant at the next 540p
+                                  // selection - kestrel-air that says
+                                  // binned544=1 in its info. 0x4e is the
+                                  // next free command (0x40..0x4d taken).
 };
 
 // The FPV-channel (ch0) video modes this camera accepts, taken from the mode

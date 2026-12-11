@@ -65,6 +65,7 @@ struct Ar8030Config {
     int early_strip_frac = 650;      // ar8030_early_strip_frac: per mille, sent once its info says earlyfrac=1
     int ring_cap_ms = 0;             // ar8030_ring_cap_ms: the ring's age cap, sent once its info says ringcap=1
     int binning_filter = 0;          // ar8030_binning_filter: ISP gate on/off, sent once its info says binningfilter=1
+    int binned544 = 0;               // ar8030_binned544: bench binned variant on/off, sent once its info says binned544=1
     int race_mode = 0;               // ar8030_race_mode: 0 OFF, 1 AUTO, 2 RACE (radio/race_mode.hpp)
     int tdd_phase = 0;               // tdd_phase: N3 on/off, sent once its info says tddphase=1
     bool air_logs = false;           // hud_debug: the air unit's flight logs, sent at link-up

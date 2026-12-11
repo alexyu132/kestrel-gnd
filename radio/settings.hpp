@@ -44,6 +44,12 @@ inline constexpr Setting<int> ar8030_ring_cap_ms{"ar8030_ring_cap_ms", 0};
 // ISP 0x3c40 bit 0 - no register image exists for it, so what it does to
 // the picture is a bench A/B). Sent once its info says binningfilter=1.
 inline constexpr Setting<int> ar8030_binning_filter{"ar8030_binning_filter", 0};
+// VIDEO > Binned 544: bench variant of the 540p mode (0: OFF, the
+// default: the CVISP scaler 960x540 from 1920x1080; 1: ON, the sensor
+// binned 960x544 at the next 540p selection, encoder crops to 540 -
+// the height-alignment discriminator: 540 is not a multiple of 8).
+// Sent once its info says binned544=1.
+inline constexpr Setting<int> ar8030_binned544{"ar8030_binned544", 0};
 // VIDEO > Race Mode: 0 OFF (the default: today's behaviour exactly),
 // 1 AUTO (the signal-score ladder R0-R2 owns Link Profile, Ring Cap,
 // share, resend cap and, at R2, MCS/width caps), 2 RACE (locked R0).

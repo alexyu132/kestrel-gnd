@@ -799,6 +799,7 @@ void Ar8030Link::apply_pending_settings() {
             case CAM_TDD_PHASE: cmd = sky::CMD_KA_TDD_PHASE;  name = "tdd phase on/off"; break;
             case CAM_RING_CAP:  cmd = sky::CMD_KA_RING_CAP;   name = "ring cap ms"; break;
             case CAM_BINNING_FILTER: cmd = sky::CMD_KA_BINNING_FILTER; name = "binning filter on/off"; break;
+            case CAM_BINNED544: cmd = sky::CMD_KA_BINNED544; name = "binned 544 on/off"; break;
             case CAM_LINK_PROFILE: cmd = sky::CMD_KA_LINK_PROFILE; name = "link profile (air radio)"; break;
             case CAM_CAM_LOCK:  cmd = sky::CMD_KA_CAM_LOCK;   name = "camera lock grid"; break;
             case CAM_WORK_LIST: cmd = sky::CMD_SET_WORK_CHAN_LIST; name = "work channels"; break;
@@ -865,6 +866,13 @@ void Ar8030Link::apply_pending_settings() {
             printf("ar8030: %s = %d kept for an air unit that takes it\n", name, item.second);
             continue;
         }
+        // Binned 544 likewise (binned544=1): only to an air unit
+        // whose info says it takes it. One byte, with those below;
+        // a saved OFF reaching it is the scaler path stated.
+        if (item.first == CAM_BINNED544 && !air_takes_binned544_) {
+            printf("ar8030: %s = %d kept for an air unit that takes it\n", name, item.second);
+            continue;
+        }
         // Link Profile likewise (retxcap=1): only to an air unit whose
         // info says its radio takes it. One byte, with those below; the
         // saved BALANCED reaching it is today's behaviour stated.
@@ -914,7 +922,8 @@ void Ar8030Link::apply_pending_settings() {
         } else if (item.first == CAM_STANDBY || item.first == CAM_BW ||
                    item.first == CAM_MAX_BW || item.first == CAM_AIR_LOGS || item.first == CAM_STRIPS ||
                    item.first == CAM_ANTIFLICKER || item.first == CAM_TDD_PHASE ||
-                   item.first == CAM_LINK_PROFILE || item.first == CAM_BINNING_FILTER) {
+                   item.first == CAM_LINK_PROFILE || item.first == CAM_BINNING_FILTER ||
+                   item.first == CAM_BINNED544) {
             f = sky_proto.build_u8(cmd, (uint8_t)item.second);
         } else {
             f = sky_proto.build_u32(cmd, (uint32_t)item.second);
@@ -1156,6 +1165,19 @@ void Ar8030Link::note_air_info(const uint8_t *pl, size_t n) {
             if (bf) request_setting(CAM_BINNING_FILTER, binning_filter.load());
         }
     }
+    // Binned 544 (binned544=1): likewise a bool of its own. The saved
+    // value (OFF by default) is sent when its info first says it
+    // takes it; the menu row is gated on it (UnitState.binned544).
+    {
+        bool b5 = false;
+        for (const auto &e : kv)
+            if (e.first == "binned544" && e.second == "1") b5 = true;
+        if (b5 != air_takes_binned544_) {
+            air_takes_binned544_ = b5;
+            model_.update_unit([&](air::UnitState &a) { a.binned544 = b5; });
+            if (b5) request_setting(CAM_BINNED544, binned544.load());
+        }
+    }
     // Camera Lock (camlock=1): likewise a bool of its own. No saved
     // value is sent from here: the screen owns the grid and re-sends
     // it every 2.5 s while engaged, so a relink or an air restart is
@@ -1230,6 +1252,7 @@ void Ar8030Link::note_air_info(const uint8_t *pl, size_t n) {
                 if (air_takes_tdd_phase_) request_setting(CAM_TDD_PHASE, tdd_phase.load());
                 if (air_takes_ring_cap_) request_setting(CAM_RING_CAP, ring_cap_ms.load());
                 if (air_takes_binning_filter_) request_setting(CAM_BINNING_FILTER, binning_filter.load());
+                if (air_takes_binned544_) request_setting(CAM_BINNED544, binned544.load());
                 if (air_takes_retx_cap_) request_setting(CAM_LINK_PROFILE, air_link_profile());
                 if (air_takes_race_ && race_mode_.load() != 0 && race_rung_.load() >= 0)
                     race_send_ = race_rung_.load();
