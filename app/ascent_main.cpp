@@ -281,6 +281,10 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
         // frame instead. Its sender is wired once the link exists, below;
         // the screen sends the change at once when it is toggled.
         receiver.screen->set_tdd_phase(settings.get(display::setting::tdd_phase) != 0);
+        // Camera Lock (saved setting, default off): the camera held on
+        // this screen's grid. Its sender is wired once the link exists,
+        // below; the screen sends the grid from its per-second tick.
+        receiver.screen->set_cam_lock(settings.get(display::setting::cam_lock) != 0);
         // Fast Settle (saved setting): the clock lock's trim-step retune.
         // Applies live - the running lock picks it up at its next
         // one-second update - and a fresh lock keeps it (the screen
@@ -337,6 +341,11 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
         // sends the saved value when the air unit's info first says it
         // takes it, and when its kestrel-air restarts.
         receiver.screen->set_tdd_phase_sender([&link](int on) { link.request_setting(radio::CAM_TDD_PHASE, on); });
+        // Camera Lock's grid goes the same way, from the screen thread:
+        // engage, target shifts, the 2.5 s re-send, and disable.
+        receiver.screen->set_cam_lock_sender([&link](bool en, uint32_t pq, uint32_t al) {
+            link.request_cam_lock(en, pq, al);
+        });
         link.add_video_sink(&recording_sink);
         for(int k=0;k<4;++k) link.set_strip_sink(k,&strip_sinks[k]);
         // Strips (kestrel-air's, the P1's): each decoded by a Wave5 decoder of
@@ -537,6 +546,8 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
                 // allowed - turning TDD Phase on stands genlock down.)
                 if(on && settings.get(display::setting::tdd_phase) != 0)
                     throw std::runtime_error("TDD Phase is on - it owns the camera phase; turn it off first");
+                if(on && settings.get(display::setting::cam_lock) != 0)
+                    throw std::runtime_error("Camera Lock is on - it owns the camera phase; turn it off first");
                 settings.set(display::setting::genlock, on ? 1 : 0);
                 settings.flush();
                 receiver.screen->set_genlock(on);
@@ -547,12 +558,29 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
                 const bool on = value != 0;
                 if(on && !link.air_takes_tdd_phase())
                     throw std::runtime_error("This air unit does not take TDD Phase (it never said tddphase=1)");
+                if(on && settings.get(display::setting::cam_lock) != 0)
+                    throw std::runtime_error("Camera Lock is on - it owns the camera phase; turn it off first");
                 settings.set(display::setting::tdd_phase, on ? 1 : 0);
                 settings.flush();
                 link.tdd_phase = on ? 1 : 0;
                 receiver.screen->set_tdd_phase(on);
                 return std::string(on ? "TDD Phase on - the camera chases the radio's TDD frame; genlock stands down"
                                       : "TDD Phase off - genlock may resume");
+            }
+            if(id=="cam_lock") {
+                const bool on = value != 0;
+                if(on && !link.air_takes_cam_lock())
+                    throw std::runtime_error("This air unit does not take camera lock (it never said camlock=1)");
+                // Exactly one loop owns the camera VTS: camera lock
+                // cannot turn on while TDD Phase has it. (Genlock is
+                // stood down by it, as TDD Phase stands genlock down.)
+                if(on && settings.get(display::setting::tdd_phase) != 0)
+                    throw std::runtime_error("TDD Phase is on - it owns the camera phase; turn it off first");
+                settings.set(display::setting::cam_lock, on ? 1 : 0);
+                settings.flush();
+                receiver.screen->set_cam_lock(on);
+                return std::string(on ? "Camera Lock on - the camera held on this screen's grid; genlock stands down, settle is a few seconds (sim)"
+                                      : "Camera Lock off - the panel lock resumes");
             }
             if(id=="fast_settle") {
                 const bool on = value != 0;
@@ -888,6 +916,18 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
                 tdd_phase_control.reason=telemetry.link_valid(now)
                     ? "This air unit does not take TDD Phase (it never said tddphase=1)."
                     : "Connect an air unit that takes TDD Phase.";
+            auto& cam_lock_control=model.backend.controls["cam_lock"];
+            cam_lock_control={}; cam_lock_control.known=true;
+            cam_lock_control.enabled=model.backend.air_info.count("camlock") != 0;
+            cam_lock_control.value=settings.get(display::setting::cam_lock);
+            // Truthful ON: a tripped fallback guard shows FALLBACK, not ON.
+            cam_lock_control.text=!cam_lock_control.value ? "OFF"
+                : receiver.screen->cam_lock_fallback() ? "FALLBACK" : "ON";
+            cam_lock_control.choices={{0,"OFF"},{1,"ON"}};
+            if(!cam_lock_control.enabled)
+                cam_lock_control.reason=telemetry.link_valid(now)
+                    ? "This air unit does not take camera lock (it never said camlock=1)."
+                    : "Connect an air unit that takes camera lock.";
             auto& fast_settle_control=model.backend.controls["fast_settle"];
             fast_settle_control={}; fast_settle_control.known=true; fast_settle_control.enabled=true;
             fast_settle_control.value=settings.get(display::setting::clock_lock_fast_settle);

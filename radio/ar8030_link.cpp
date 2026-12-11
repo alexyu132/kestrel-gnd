@@ -234,6 +234,16 @@ void Ar8030Link::request_setting(int field, int value) {
     pending_settings.push_back({field, value});
 }
 
+void Ar8030Link::request_cam_lock(bool enable, uint32_t period_q8, uint32_t anchor_low) {
+    cam_lock_period_q8_.store(period_q8);
+    cam_lock_anchor_low_.store(anchor_low);
+    request_setting(CAM_CAM_LOCK, enable ? 1 : 0);
+}
+
+bool Ar8030Link::air_takes_cam_lock() const {
+    return air_takes_cam_lock_.load();
+}
+
 bool Ar8030Link::air_takes_genlock() const {
     return air_takes_genlock_.load();
 }

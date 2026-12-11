@@ -795,6 +795,7 @@ void Ar8030Link::apply_pending_settings() {
             case CAM_TDD_PHASE: cmd = sky::CMD_KA_TDD_PHASE;  name = "tdd phase on/off"; break;
             case CAM_RING_CAP:  cmd = sky::CMD_KA_RING_CAP;   name = "ring cap ms"; break;
             case CAM_LINK_PROFILE: cmd = sky::CMD_KA_LINK_PROFILE; name = "link profile (air radio)"; break;
+            case CAM_CAM_LOCK:  cmd = sky::CMD_KA_CAM_LOCK;   name = "camera lock grid"; break;
             case CAM_WORK_LIST: cmd = sky::CMD_SET_WORK_CHAN_LIST; name = "work channels"; break;
             case CAM_HOP_ON:    cmd = sky::CMD_SET_BB_FREQ;    name = "own hopping on, from kHz"; break;
             case CAM_HOP_OFF:   cmd = sky::CMD_SET_BB_FREQ;    name = "own hopping off, at kHz"; break;
@@ -858,6 +859,14 @@ void Ar8030Link::apply_pending_settings() {
             printf("ar8030: %s = %d kept for an air unit that takes it\n", name, item.second);
             continue;
         }
+        // Camera Lock likewise (camlock=1): only to an air unit whose
+        // info says it takes it. The grid is read from the atomics at
+        // send time (request_cam_lock), so this send carries the
+        // latest anchor even if it shifted while queued.
+        if (item.first == CAM_CAM_LOCK && !air_takes_cam_lock_) {
+            printf("ar8030: %s = %d kept for an air unit that takes it\n", name, item.second);
+            continue;
+        }
         // ar_ldy_gnd 0x89060 builds this one as {cmd 0x23, len 1}: a single
         // byte, unlike most camera settings, which are a u32.
         // Payload width differs per command: ar_ldy_gnd 0x88fd8 writes cmd 0x22
@@ -871,6 +880,14 @@ void Ar8030Link::apply_pending_settings() {
             f = sky_proto.set_work_chan_list(list.data(), list.size());
         } else if (item.first == CAM_HOP_ON || item.first == CAM_HOP_OFF) {
             f = sky_proto.set_bb_freq(item.first == CAM_HOP_ON, (uint8_t)slot, (uint32_t)item.second);
+        } else if (item.first == CAM_CAM_LOCK) {
+            uint8_t v[9];
+            v[0] = (uint8_t)item.second;
+            const uint32_t pq = cam_lock_period_q8_.load();
+            const uint32_t al = cam_lock_anchor_low_.load();
+            memcpy(v + 1, &pq, 4);
+            memcpy(v + 5, &al, 4);
+            f = sky_proto.build(cmd, v, sizeof(v));
         } else if (item.first == CAM_PWR) {
             uint8_t v[2] = { (uint8_t)(item.second & 0xFF),
                              (uint8_t)((item.second >> 8) & 0xFF) };
@@ -1111,6 +1128,17 @@ void Ar8030Link::note_air_info(const uint8_t *pl, size_t n) {
             model_.update_unit([&](air::UnitState &a) { a.ring_cap = rc; });
             if (rc) request_setting(CAM_RING_CAP, ring_cap_ms.load());
         }
+    }
+    // Camera Lock (camlock=1): likewise a bool of its own. No saved
+    // value is sent from here: the screen owns the grid and re-sends
+    // it every 2.5 s while engaged, so a relink or an air restart is
+    // covered by the next re-send; the menu row is gated on it
+    // (air_info["camlock"], as Genlock's is on ["genlock"]).
+    {
+        bool cl = false;
+        for (const auto &e : kv)
+            if (e.first == "camlock" && e.second == "1") cl = true;
+        if (cl != air_takes_cam_lock_) air_takes_cam_lock_ = cl;
     }
     // Link Profile for the air radio (retxcap=1): likewise a bool of its
     // own. The saved selection is sent when its info first says it takes

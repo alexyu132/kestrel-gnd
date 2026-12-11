@@ -152,6 +152,11 @@ class SlackFloor {
         double p01_us = -1;
         double floor_us = kSlackFloorDefaultUs;
         bool genlock_on = false;
+        // Camera Lock acquiring: step-downs below 4 ms pause (the grid
+        // anchor shifts on a step, and acquisition must finish first)
+        // but the level is NOT raised to 4 ms as genlock's is - camera
+        // lock holds whatever level it engaged at.
+        bool pause_steps = false;
     };
 
     double level_us() const { return level_us_; }
@@ -190,7 +195,8 @@ class SlackFloor {
         // count stays at 0, as it does today at the 4 ms base - a
         // lowered floor or genlock turning off starts earning from
         // zero, never from credit banked under other rules.
-        if (next == 0 || next < t.floor_us || (next < kBeamSlackBaseUs && t.genlock_on)) {
+        if (next == 0 || next < t.floor_us ||
+            (next < kBeamSlackBaseUs && (t.genlock_on || t.pause_steps))) {
             clean_s_ = 0;
             return {};
         }

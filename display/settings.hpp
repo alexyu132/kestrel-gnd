@@ -107,6 +107,15 @@ inline constexpr Setting<int> commit_lead_us{"commit_lead_us", 2000};
 // floor above the current target raises the target at once; lowering
 // it only permits future step-downs.
 inline constexpr Setting<int> slack_floor_us{"slack_floor_us", 4000};
+// Camera Lock (DISPLAY > ADVANCED): the air unit's camera held on a
+// capture-time grid this screen sends (display/cam_lock.hpp), trimming
+// its frame length instead of the panel chasing it. Off by default -
+// today's behaviour exactly. Needs a kestrel-air air unit that says
+// camlock=1 (SC231AI only). While it holds, the panel trim freezes,
+// genlock/N3 stand down (exactly one VTS owner), and Slack Floor
+// steps shift the grid anchor; if the median slack is not in band by
+// 15 s the panel lock resumes on its own.
+inline constexpr Setting<int> cam_lock{"cam_lock", 0};
 // VSync (atomic commits) or not; no display at all (benchmarks).
 inline constexpr Setting<bool> vsync{"vsync", false};
 inline constexpr Setting<bool> no_display{"no_display", false};

@@ -112,6 +112,12 @@ enum Cmd : uint8_t {
                                   // differ only in the resend cap - kestrel-air that says
                                   // retxcap=1 in its info. 0x4a is the next free command
                                   // (0x40..0x49 are taken).
+    CMD_KA_CAM_LOCK       = 0x4b,  // u8 enable, u32 LE period_q8 (us x 256), u32 LE
+                                  // anchor_low: camera lock's capture-time grid on the
+                                  // air clock - kestrel-air that says camlock=1 in its
+                                  // info (SC231AI only). Re-sent every 2.5 s while on.
+                                  // 0x4b is the next free command (0x40..0x4a taken;
+                                  // upstream's camera lock is 0x46, our Early Strip).
 };
 
 // The FPV-channel (ch0) video modes this camera accepts, taken from the mode

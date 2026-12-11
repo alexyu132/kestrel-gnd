@@ -115,7 +115,12 @@ enum CamField { CAM_EV = 1, CAM_SAT, CAM_CONTRAST, CAM_SHARPNESS,
                 // Sent when the menu changes it and when its info first
                 // says it takes it; BALANCED while our radio is stock
                 // (the profile is an Open8030 setting here).
-                CAM_LINK_PROFILE };
+                CAM_LINK_PROFILE,
+                // Ours: camera lock's grid, sky cmd 0x4b - a kestrel-air
+                // that says camlock=1. The grid itself rides in the
+                // link's cam_lock atomics (request_cam_lock); this field
+                // is the queue marker, value = enable.
+                CAM_CAM_LOCK };
 
 // RF controls on our own radio: rf_control(field, value).
 enum RfField { RF_TX_POWER = 1, RF_MCS, RF_LNA, RF_BW, RF_CHAN, RF_HOP,

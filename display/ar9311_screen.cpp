@@ -3,6 +3,7 @@
 // Native AR9311: independent DMA-BUF video and ARGB UI planes, blended by VO.
 #include "display/ar9311_screen.hpp"
 #include "display/ascent_kms_mode.hpp"
+#include "display/cam_lock.hpp"
 #include "display/clock_lock.hpp"
 #include "display/commit_lead.hpp"
 #include "display/genlock_guard.hpp"
@@ -422,6 +423,25 @@ class Ar9311Screen final : public PlaneScreen {
     // change at once, so the air side never waits for a tick to hear it.
     std::atomic<bool> tdd_phase_{false};
     std::function<void(int)> tdd_phase_send_;  // menu thread only, after startup
+    // Camera Lock (display/cam_lock.hpp): the air unit's camera held on
+    // a capture-time grid this screen sends; the panel trim freezes
+    // while it holds, exactly as under genlock, and genlock/N3 stand
+    // down (exactly one VTS owner; the air side stands them down too).
+    // set_cam_lock runs on the menu thread (atomics only); the sender
+    // is called on the screen thread, at most once a second.
+    std::atomic<bool> cam_lock_{false};
+    std::function<void(bool, uint32_t, uint32_t)> cam_lock_send_;  // screen thread only, after startup
+    std::atomic<bool> cam_lock_fallback_{false};  // guard tripped: panel lock resumed
+    std::atomic<bool> cam_lock_resume_{false};    // the panel lock restarts from the frozen trim
+    display::CamLockSender cam_sender_;            // run thread only
+    bool cam_reanchor_ = false;                    // run thread: fresh anchor next tick
+    int cam_bad_s_ = 0;                            // run thread: no-judgement seconds while engaged
+    double cam_target_us_ = 0;                     // run thread: target the grid was sent for
+    uint64_t cam_lead_us_ = 0;                     // run thread: lead the grid was sent for
+    bool cam_event_racing_ = false;                // run thread: ready event the grid was sent for
+    // pts<->ready pairs for the anchor (under mutex_, as ready_us_):
+    // the median-slack picture's capture pts, air clock.
+    std::vector<std::pair<uint64_t, uint64_t>> ready_pairs_;
     // The fallback detector (screen thread only): the air side may be dead
     // (a VBLANK write refused latches its loop off for the process, or an
     // air unit that never took the command), in which case no loop owns the
@@ -561,6 +581,23 @@ class Ar9311Screen final : public PlaneScreen {
         printf("screen lock: pixel clock trim %+.1f ppm at start (%s)\n", ppm,
                ppm != 0 ? "saved" : "none saved");
     }
+    // A second with no judgement (too few pictures, or not 1:1 - the
+    // 720p90 mode, a link drop): camera lock cannot hold a grid it
+    // cannot judge. Three in a row withdraws the grid and resumes the
+    // panel lock; it re-engages (fresh anchor) when 1:1 pictures
+    // return, the setting still on. Run thread only.
+    void cam_lock_bad_second() {
+        if (!cam_sender_.engaged()) { cam_bad_s_ = 0; return; }
+        if (++cam_bad_s_ < 3) return;
+        cam_bad_s_ = 0;
+        cam_sender_.disengage();
+        if (cam_lock_send_) {
+            const auto off = display::CamLockSender::disable_grid();
+            cam_lock_send_(off.enable, off.period_q8, off.anchor_low);
+        }
+        cam_lock_resume_.store(true);
+        printf("screen lock: camera lock disengaged (no 1:1 pictures) - panel lock resumes\n");
+    }
     // After each flip: the refresh from the vblanks; once a second the lock.
     void clock_lock_tick(uint64_t vblank_us) {
         if (prev_vblank_us_ && vblank_us > prev_vblank_us_) {
@@ -598,6 +635,7 @@ class Ar9311Screen final : public PlaneScreen {
         }
         if (!source.empty() && source != source_) {
             source_ = source;
+            cam_reanchor_ = true;  // another air unit: its pts are another clock
             slack_p01_samples_.clear();  // another air unit's spread
             const auto it = saved_rates_.find(source_);
             if (it != saved_rates_.end()) {
@@ -611,18 +649,21 @@ class Ar9311Screen final : public PlaneScreen {
             }
         }
         std::vector<uint64_t> ready;
+        std::vector<std::pair<uint64_t, uint64_t>> pairs;
         {
             std::lock_guard<std::mutex> lock(mutex_);
             ready.swap(ready_us_);
+            pairs.swap(ready_pairs_);
         }
         // 1:1 only, with enough pictures to go by.
         // No judgement this second: the degrade budget is per second of
         // racing, so drop this second's torn/refused counts instead of
         // letting them accumulate into a later second's window and trip
         // on a sum that never exceeded the rate in any one second.
-        if (ready.size() < 30) { degrade_torn_ = degrade_refused_ = 0; set_in_order(false); return; }
+        if (ready.size() < 30) { degrade_torn_ = degrade_refused_ = 0; set_in_order(false); cam_lock_bad_second(); return; }
         const double interval = double(ready.back() - ready.front()) / double(ready.size() - 1);
-        if (std::fabs(interval / refresh_us_ - 1) > 0.03) { degrade_torn_ = degrade_refused_ = 0; set_in_order(false); return; }
+        if (std::fabs(interval / refresh_us_ - 1) > 0.03) { degrade_torn_ = degrade_refused_ = 0; set_in_order(false); cam_lock_bad_second(); return; }
+        cam_bad_s_ = 0;
         const double P = refresh_us_, V = double(vblank_us);
         std::vector<double> slacks;
         slacks.reserve(ready.size());
@@ -693,6 +734,10 @@ class Ar9311Screen final : public PlaneScreen {
             tick.p01_us = p01_us;
             tick.floor_us = slack_floor_us_.load();
             tick.genlock_on = genlock_.load();
+            // Camera Lock acquiring: floor step-downs pause until it
+            // settles (a step shifts the grid anchor); settled, steps
+            // proceed and shift the anchor by the step.
+            tick.pause_steps = cam_sender_.engaged() && !cam_sender_.settled();
             const auto event = slack_floor_.tick(tick);
             using Action = display::SlackFloor::Action;
             if (event.action == Action::Loosened) {
@@ -761,6 +806,104 @@ class Ar9311Screen final : public PlaneScreen {
             if (std::fscanf(f, "%lf", &us) == 1 && us >= 500 && us <= 14000) clock_lock_.set_target_us(us);
             std::fclose(f);
         }
+        // Camera Lock: the camera held on a grid this screen sends
+        // (display/cam_lock.hpp). While it holds, the panel trim is
+        // frozen at its current (saved-rate) value - the ClockLock
+        // does not run, as under genlock - and genlock stands down.
+        // Interactions, audited: Fast Settle is the panel lock's
+        // preset and simply does not run while frozen (it is the
+        // fallback's settle); Slack Floor step-downs pause during
+        // acquisition and shift the anchor once settled; loosening to
+        // 6 ms shifts it too; degraded whole-picture timing and beam
+        // racing toggles change the ready event, so they re-anchor
+        // from a fresh median pair; Commit Lead shifts the anchor by
+        // the slack's own shift; 540p60 is the same 60 Hz grid (its
+        // readout change is in the ready distribution the anchor is
+        // measured from); DVR records pts as they come and is
+        // untouched. 720p90 never reaches here (the 1:1 gate above).
+        const bool cam_want = cam_lock_.load() && !cam_lock_fallback_.load() &&
+                              (bool)cam_lock_send_ && !tdd_phase_.load();
+        if (!cam_want && cam_sender_.engaged()) {
+            cam_sender_.disengage();
+            const auto off = display::CamLockSender::disable_grid();
+            cam_lock_send_(off.enable, off.period_q8, off.anchor_low);
+            cam_lock_resume_.store(true);
+            printf("screen lock: camera lock off - grid withdrawn, panel lock resumes\n");
+        }
+        if (cam_want) {
+            // The target the grid holds: the beam target, or the
+            // whole-picture target while degraded (whole pictures are
+            // the ready event then, at their own slack).
+            const double cam_target = beam_degraded_.load()
+                                          ? slack_target_us_.load()
+                                          : clock_lock_.beam_target_us();
+            const bool cam_event = racing_live();
+            auto send_grid = [&]() {
+                const auto g = cam_sender_.grid();
+                cam_lock_send_(g.enable, g.period_q8, g.anchor_low);
+            };
+            if (!cam_sender_.engaged() || cam_reanchor_ || cam_event != cam_event_racing_) {
+                // Engage / re-anchor from the median pair: the picture
+                // whose slack was the median, its pts paired in
+                // queue_frame. Pairs and ready are pushed together;
+                // a size mismatch (the 1024 cap) falls back to the
+                // median ready's pair by index.
+                int64_t pts_median = 0;
+                if (pairs.size() == ready.size() && !pairs.empty()) {
+                    std::vector<std::pair<double, uint64_t>> by_slack;
+                    by_slack.reserve(pairs.size());
+                    for (size_t i = 0; i < pairs.size(); ++i)
+                        by_slack.push_back({slacks[i], pairs[i].first});
+                    std::nth_element(by_slack.begin(),
+                                     by_slack.begin() + by_slack.size() / 2,
+                                     by_slack.end());
+                    pts_median = int64_t(by_slack[by_slack.size() / 2].second);
+                }
+                if (pts_median > 0) {
+                    const bool reanchor = cam_sender_.engaged();
+                    cam_sender_.engage(now, pts_median, median, cam_target, P);
+                    cam_target_us_ = cam_target;
+                    cam_lead_us_ = lead_us;
+                    cam_event_racing_ = cam_event;
+                    cam_reanchor_ = false;
+                    send_grid();
+                    printf("screen lock: camera lock %s (target %.0f us, period %.2f us, median slack %.0f us)\n",
+                           reanchor ? "re-anchored" : "engaged", cam_target, P, median);
+                }
+            } else if (cam_target != cam_target_us_ || lead_us != cam_lead_us_) {
+                // Target moved (floor step, loosening, degraded target,
+                // Commit Lead): shift the anchor by exactly the slack
+                // shift - target delta, plus the lead's own (slack
+                // reads +0.8 ms when the lead drops 2.0 -> 1.2).
+                const double delta = (cam_target - cam_target_us_) +
+                                     double(int64_t(cam_lead_us_) - int64_t(lead_us));
+                cam_sender_.shift(now, delta, cam_target, P);
+                cam_target_us_ = cam_target;
+                cam_lead_us_ = lead_us;
+                send_grid();
+                printf("screen lock: camera lock anchor shifted %+.0f us (target %.0f us)\n",
+                       delta, cam_target);
+            } else {
+                const bool was_settled = cam_sender_.settled();
+                const auto action = cam_sender_.tick(now, median);
+                if (!was_settled && cam_sender_.settled())
+                    printf("screen lock: camera lock settled in %.1f s (median slack %.0f us, target %.0f us)\n",
+                           cam_sender_.settle_s(), median, cam_target_us_);
+                if (action == display::CamLockSender::Action::Send) {
+                    send_grid();  // the same grid, never recomputed
+                } else if (action == display::CamLockSender::Action::Fallback) {
+                    cam_lock_fallback_.store(true);
+                    cam_lock_resume_.store(true);
+                    const auto off = display::CamLockSender::disable_grid();
+                    cam_lock_send_(off.enable, off.period_q8, off.anchor_low);
+                    printf("screen lock: camera lock not holding (median slack %.0f us, target %.0f us, "
+                           "not in band in 15 s) - grid withdrawn, panel lock resumes; "
+                           "toggle Camera Lock off and on to try again\n",
+                           median, cam_target_us_);
+                }
+            }
+        }
+        const bool cam = cam_sender_.engaged();
         // Genlock: the camera chases the panel instead of the panel chasing
         // the camera. While it is on, the panel trim is frozen (the
         // ClockLock does not run, and nothing is saved as its rate) and the
@@ -781,13 +924,17 @@ class Ar9311Screen final : public PlaneScreen {
         // known air unit has its rate saved, so expect_rate() estimates
         // at once and this costs nothing there.
         const bool gl = genlock_.load() && !genlock_fallback_.load() && (bool)genlock_send_ &&
-                        clock_lock_.estimated() && !tdd_phase_.load();
+                        clock_lock_.estimated() && !tdd_phase_.load() && !cam;
         if (!gl) {
             genlock_seen_ = false;
             genlock_guard_.reset();
         }
         double ppm;
-        if (gl) {
+        if (cam) {
+            // Panel trim frozen at the saved rate; the camera holds
+            // the phase. Nothing is saved as the camera's rate.
+            ppm = clock_lock_.trim_ppm();
+        } else if (gl) {
             // Genlock's target is the 4 ms beam target, not the 7 ms
             // whole-picture one: the loop holds phase to ~+-0.2 ms, so
             // the 4 ms knee's repeat cost (0.3/s at +-2 ms spread)
@@ -821,7 +968,8 @@ class Ar9311Screen final : public PlaneScreen {
                        median, late_flips_last_s_);
             }
         } else {
-            if (genlock_resume_.exchange(false)) clock_lock_.reset();
+            if (genlock_resume_.exchange(false) || cam_lock_resume_.exchange(false))
+                clock_lock_.reset();
             ppm = clock_lock_.update(double(now) / 1e6, median, P);
             ramp_trim(ppm, now);
         }
@@ -833,7 +981,9 @@ class Ar9311Screen final : public PlaneScreen {
             // engagement gate above means genlock can be on without the
             // genlock branch running yet - then the panel lock holds
             // target_us(), and the log must say so).
-            const double shown_target_us = gl ? clock_lock_.beam_target_us() : clock_lock_.target_us();
+            const double shown_target_us = cam ? cam_target_us_
+                                               : gl ? clock_lock_.beam_target_us()
+                                                    : clock_lock_.target_us();
             const auto at = [&](double q) { return lock_slacks_[size_t(q * double(lock_slacks_.size() - 1))]; };
             char gl_state[48];
             if (!genlock_.load()) std::snprintf(gl_state, sizeof(gl_state), "off");
@@ -845,6 +995,15 @@ class Ar9311Screen final : public PlaneScreen {
             // N3's loop state, as this side knows it: on/off and whether the
             // air unit was ever told (the air logs the slot phase and the
             // loop's trim every second; this side only knows the toggle).
+            char cam_state[64];
+            if (!cam_lock_.load()) std::snprintf(cam_state, sizeof(cam_state), "off");
+            else if (tdd_phase_.load()) std::snprintf(cam_state, sizeof(cam_state), "stood down (TDD Phase owns the camera VTS)");
+            else if (cam_lock_fallback_.load()) std::snprintf(cam_state, sizeof(cam_state), "FALLBACK");
+            else if (!cam_lock_send_) std::snprintf(cam_state, sizeof(cam_state), "on, no sender");
+            else if (cam_sender_.engaged())
+                std::snprintf(cam_state, sizeof(cam_state), "%s target %.0f us",
+                              cam_sender_.settled() ? "settled" : "acquiring", cam_target_us_);
+            else std::snprintf(cam_state, sizeof(cam_state), "on, waiting for pictures");
             char n3_state[32];
             if (!tdd_phase_.load()) std::snprintf(n3_state, sizeof(n3_state), "off");
             else if (!tdd_phase_send_) std::snprintf(n3_state, sizeof(n3_state), "on, no sender");
@@ -872,14 +1031,14 @@ class Ar9311Screen final : public PlaneScreen {
                 std::snprintf(beam_state, sizeof(beam_state), "%s degraded %llds left",
                               beam_tear_ ? "tear" : "on", remain_s);
             } else std::snprintf(beam_state, sizeof(beam_state), "%s", beam_tear_ ? "tear" : "on");
-            printf("screen lock: slack min %.0f p01 %.0f p05 %.0f p50 %.0f p95 %.0f us (target %.0f), trim %+.1f ppm, camera %+.1f ppm%s, refresh %.2f us, off-median %u, late flips %u, replaced %u, in order %us (held dropped %u), beam %s shown %llu adopted %llu late %llu refused %llu, latency %.0f ms, genlock %s, n3 %s\n",
+            printf("screen lock: slack min %.0f p01 %.0f p05 %.0f p50 %.0f p95 %.0f us (target %.0f), trim %+.1f ppm, camera %+.1f ppm%s, refresh %.2f us, off-median %u, late flips %u, replaced %u, in order %us (held dropped %u), beam %s shown %llu adopted %llu late %llu refused %llu, latency %.0f ms, genlock %s, n3 %s, camlock %s\n",
                    lock_slacks_.front(), at(0.01), at(0.05), at(0.5), at(0.95), shown_target_us, ppm,
                    clock_lock_.base_ppm(), clock_lock_.estimated() ? "" : " (not yet)", P, lock_late_,
                    lock_missed_vblanks_, lock_replaced_.exchange(0), in_order_s_, held_dropped_.exchange(0),
                    beam_state, (unsigned long long)early_shown_.exchange(0),
                    (unsigned long long)early_adopted_.exchange(0),
                    (unsigned long long)early_late_.exchange(0),
-                   (unsigned long long)early_refused_.exchange(0), double(latency_ms), gl_state, n3_state);
+                   (unsigned long long)early_refused_.exchange(0), double(latency_ms), gl_state, n3_state, cam_state);
             lock_missed_vblanks_ = 0;
             in_order_s_ = 0;
             lock_slacks_.clear();
@@ -912,7 +1071,7 @@ class Ar9311Screen final : public PlaneScreen {
             }
         }
         degrade_torn_ = degrade_refused_ = 0;
-        if (!gl && clock_lock_.estimated() && clock_lock_.updates() >= 120 && now >= lock_saved_us_) {
+        if (!gl && !cam && clock_lock_.estimated() && clock_lock_.updates() >= 120 && now >= lock_saved_us_) {
             lock_saved_us_ = now + 60000000;
             const long long ppb = std::llround(clock_lock_.base_ppm() * 1000);
             saved_rates_["default"] = ppb;
@@ -1304,8 +1463,11 @@ class Ar9311Screen final : public PlaneScreen {
             latest_taken_ = false;
             // The lock follows the event the deadline is set from: the first
             // strip while beam racing, the whole picture otherwise.
-            if (clock_lock_on_ && ready_us_.size() < 1024 && early == racing_live())
-                ready_us_.push_back(clock_us());
+            if (clock_lock_on_ && ready_us_.size() < 1024 && early == racing_live()) {
+                const uint64_t ready = clock_us();
+                ready_us_.push_back(ready);
+                ready_pairs_.push_back({frame->pts, ready});
+            }
         }
         wake_.notify_all();
     }
@@ -1441,6 +1603,23 @@ class Ar9311Screen final : public PlaneScreen {
     void set_tdd_phase_sender(std::function<void(int)> send) override {
         tdd_phase_send_ = std::move(send);
     }
+    // Camera Lock: the grid itself is sent from the screen thread's
+    // per-second tick (it needs the median pair); toggling off is
+    // picked up there within a second and withdraws the grid, and the
+    // air side also lets go after 30 s of silence or on link loss.
+    // Turning it on stands genlock down (the gl condition); TDD Phase
+    // and Camera Lock exclude each other in the menu handler.
+    void set_cam_lock(bool on) override {
+        if (on == cam_lock_.exchange(on)) return;
+        cam_lock_fallback_.store(false);
+        if (!on) cam_lock_resume_.store(true);
+        printf("display: camera lock %s (the camera held on this screen's grid; the panel trim %s)\n",
+               on ? "on" : "off", on ? "freezes once engaged" : "resumes");
+    }
+    void set_cam_lock_sender(std::function<void(bool, uint32_t, uint32_t)> send) override {
+        cam_lock_send_ = std::move(send);
+    }
+    bool cam_lock_fallback() const override { return cam_lock_fallback_.load(); }
     // Genlock fallback test (screen thread only): true when the air side
     // has not held the phase. Windows of 120 s; the trip needs a finished
     // window plus a minute, so a link re-form mid-window cannot trip it on

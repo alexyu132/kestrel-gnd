@@ -65,6 +65,15 @@ class PlaneScreen : public hal::FrameSink {
     // it is on, genlock stands down: exactly one loop owns the camera VTS.
     virtual void set_tdd_phase(bool) {}
     virtual void set_tdd_phase_sender(std::function<void(int)>) {}
+    // Camera Lock (Ar9311Screen only): the air unit's camera held on a
+    // capture-time grid this screen sends (display/cam_lock.hpp). The
+    // sender carries the grid (enable, period us x 256, anchor low 32
+    // bits on the air clock) to the air unit; the screen calls it on
+    // its own thread. cam_lock_fallback: the guard tripped and the
+    // panel lock resumed - the menu shows it, so ON never lies.
+    virtual void set_cam_lock(bool) {}
+    virtual void set_cam_lock_sender(std::function<void(bool, uint32_t, uint32_t)>) {}
+    virtual bool cam_lock_fallback() const { return false; }
     struct VideoStats {
         uint64_t stamp_us = 0;
         int width = 0, height = 0, fps = 0;

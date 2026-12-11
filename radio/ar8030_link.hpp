@@ -265,6 +265,11 @@ class Ar8030Link : public radio::Link, private radio::VideoOut::Source {
         // profile row is an Open8030 setting here, and a cap left on the
         // downlink alone would silently outlive it.
         std::atomic<bool> air_takes_retx_cap_{false};     // written by the info, read by apply()
+        // Its info said camlock=1: likewise a bool of its own. The grid
+        // the screen last asked to send, read by apply() at send time.
+        std::atomic<bool> air_takes_cam_lock_{false};     // written by the info, read by apply()
+        std::atomic<uint32_t> cam_lock_period_q8_{0};
+        std::atomic<uint32_t> cam_lock_anchor_low_{0};
         int air_link_profile() const {
             return radio_fw.load() == 1 ? link_profile.load() : 1;
         }
@@ -328,6 +333,12 @@ class Ar8030Link : public radio::Link, private radio::VideoOut::Source {
         // radio::CamField. Same reason as pending_mode_index: the menu must
         // not call the SDK.
         void request_setting(int field, int value);
+        // Camera lock's grid (display/cam_lock.hpp): stored in atomics
+        // and queued as a CAM_CAM_LOCK marker; apply reads the latest
+        // grid at send time, so a re-send always carries the current
+        // one. Sent only to an air unit that says camlock=1.
+        void request_cam_lock(bool enable, uint32_t period_q8, uint32_t anchor_low);
+        bool air_takes_cam_lock() const;
         // Whether the air unit on this link takes the genlock phase error
         // (its info said genlock=1): the menu's Genlock row and its apply.
         bool air_takes_genlock() const;
