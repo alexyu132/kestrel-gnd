@@ -57,29 +57,43 @@
 //    (display/cam_lock.hpp: a target raise phased strip 0 later
 //    by the raise instead of earlier), which may have caused the
 //    worsening; the guard stays until front mode is re-measured
-//    with the fix, and Front Phase below is the front-mode knob.
+//    with the fix, and Phase Target below is the front-mode knob.
 //    Gated mode keeps Span Target.
 //
-// 3. Front Phase (DISPLAY > ADVANCED, default OFF = today): in
-//    TEAR front-buffer mode, raise the beam target by a fixed
-//    offset so strip 0 phases earlier against the beam and the
-//    pic margin centres near 0. The offset is the measured
-//    margin offset, not a model: flown front-buffer at 1080p
-//    (ga2bb9ec6), margin p50 ranged -0.1..-5.0 ms across windows,
-//    typically -2.5..-3.5 ms, span 9.7-12.2 ms - so +3.0 ms of
-//    target (strip 0 ready 3 ms earlier, whole picture decoded
-//    3 ms earlier against the same beam reach) centres the
-//    typical window. The screen-lock line logs margin p50 /
-//    severe / pacing sd / degraded duty with the toggle state,
-//    so the A/B proves or refutes the 3 ms on the next flight;
-//    it is not re-derived live from the margin distribution
-//    (a live loop on margin would chase burst noise - severe
-//    tears cluster 12-25 in burst windows, 0-6 typical).
-//    Front mode only: gated/OFF targets are untouched, and
-//    genlock keeps its 4/6 ms semantics (the offset does not
-//    apply under it, as the span raise does not). Camera Lock
-//    reads the raised beam target, so its anchor shifts by the
-//    offset through the existing target-moved path.
+// 3. Phase Target (DISPLAY > ADVANCED, run 29): in TEAR
+//    front-buffer mode, a dial on the beam target, -6..+8 ms in
+//    1 ms steps, replacing run 25's Front Phase fixed +3.0 ms
+//    toggle. 0 is today's behaviour exactly (Front Phase OFF);
+//    +3 is Front Phase ON exactly, and a stored front_phase=1
+//    migrates to +3 (resolve_phase_target_ms below; the legacy
+//    key is kept and mirrored at +3 so a rollback build still
+//    reads its toggle). Positive phases strip 0 earlier against
+//    the beam: pic margin rises ~1 ms per step and latency
+//    rises with it. Negative phases strip 0 later: latency
+//    falls, margin falls, tearing deepens. The range is set by
+//    measurement, not a model: flown front-buffer margin p50
+//    -1.9..-4.4 ms (typically -2.5..-3.5), and the aim now is
+//    margin p50 +3..+5 ms - the comparator build's 3-5 ms
+//    before scanout, low-30s ms average glass at the same 2 ms
+//    exposure where this build measured ~42 ms - so +5..+8 is
+//    the region under test and -3 is the latency-side control.
+//    The screen-lock line logs phase-target with margin
+//    p50/min, severe and degraded duty, so each step's A/B is
+//    read off one line. Not re-derived live from the margin
+//    distribution (a live loop on margin would chase burst
+//    noise - severe tears cluster 12-25 in burst windows, 0-5
+//    typical). Front mode only: gated/OFF targets are
+//    untouched, and genlock keeps its 4/6 ms semantics (the
+//    dial does not apply under it, as the span raise does
+//    not). Camera Lock reads the shifted beam target, so its
+//    anchor shifts by the dial through the existing
+//    target-moved path. The effective target clamps to
+//    0.5..14 ms (the screenlock test hook's range): a negative
+//    or refresh-wrapping target would rotate the panel lock's
+//    phase forever instead of settling (slack is measured in
+//    [0, refresh)), so the dial saturates at the extremes -
+//    -4..-6 on the 4 ms level all land on 0.5 ms, +8 on the
+//    loosened 6 ms level lands on 14 ms exactly.
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
@@ -162,27 +176,48 @@ inline double span_derived_target_us(double span_p95_us) {
     return std::round(raw / kSpanTargetStepUs) * kSpanTargetStepUs;
 }
 
-// Front Phase offset (header point 3): the measured typical
-// margin offset, +3.0 ms of beam target in TEAR front mode.
-inline constexpr double kFrontPhaseOffsetUs = 3000;
+// Phase Target dial (header point 3): -6..+8 ms, 1 ms steps.
+// 0 is today (Front Phase OFF), +3 is Front Phase ON.
+inline constexpr int kPhaseTargetMinMs = -6;
+inline constexpr int kPhaseTargetMaxMs = 8;
+inline constexpr int kPhaseTargetLegacyOnMs = 3;
+// Effective-target clamp, the screenlock test hook's range
+// (/tmp/kestrel-screenlock-target-us accepts 500..14000).
+inline constexpr double kPhaseTargetEffMinUs = 500;
+inline constexpr double kPhaseTargetEffMaxUs = 14000;
+
+inline int clamp_phase_target_ms(int ms) {
+    return std::clamp(ms, kPhaseTargetMinMs, kPhaseTargetMaxMs);
+}
+
+// Stored-setting migration: an explicit phase_target_ms always
+// wins (0 included - the user turned the dial back to today);
+// with none stored, a legacy front_phase=1 becomes +3 and
+// anything else 0, so an upgraded unit flies the phase it had.
+inline int resolve_phase_target_ms(bool stored_present, int stored_ms,
+                                   bool legacy_front_phase_on) {
+    if (stored_present) return clamp_phase_target_ms(stored_ms);
+    return legacy_front_phase_on ? kPhaseTargetLegacyOnMs : 0;
+}
 
 // The live beam target: the walk's level, raised to the span-
 // derived value only while Span Target is on, genlock is off and
-// the mode is not TEAR front-buffer; plus the Front Phase offset
-// only in TEAR front mode with Front Phase on and genlock off.
-// Both toggles off (the defaults) is the level exactly - today's
-// behaviour, in every mode.
+// the mode is not TEAR front-buffer; plus the Phase Target dial
+// only in TEAR front mode with genlock off, clamped to
+// 0.5..14 ms. Dial 0 with Span Target off (the defaults) is
+// the level exactly - today's behaviour, in every mode.
 inline double effective_beam_target_us(double level_us, bool span_target_on,
                                        bool genlock_on, double span_p95_us,
                                        bool front_tear = false,
-                                       bool front_phase_on = false) {
+                                       int phase_target_ms = 0) {
     double target = level_us;
     if (span_target_on && !genlock_on && !front_tear) {
         const double derived = span_derived_target_us(span_p95_us);
         if (derived >= 0) target = std::max(target, derived);
     }
-    if (front_tear && front_phase_on && !genlock_on)
-        target += kFrontPhaseOffsetUs;
+    if (front_tear && !genlock_on && phase_target_ms != 0)
+        target = std::clamp(target + clamp_phase_target_ms(phase_target_ms) * 1000.0,
+                            kPhaseTargetEffMinUs, kPhaseTargetEffMaxUs);
     return target;
 }
 

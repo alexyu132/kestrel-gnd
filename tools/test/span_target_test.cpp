@@ -87,23 +87,79 @@ int main() {
           "genlock holds level");
     // TEAR front mode: Span Target ignored (flown worse there),
     // whatever the span; gated keeps it (above).
-    CHECK(near(effective_beam_target_us(4000, true, false, 13000, true, false), 4000),
+    CHECK(near(effective_beam_target_us(4000, true, false, 13000, true, 0), 4000),
           "front ignores span target");
-    CHECK(near(effective_beam_target_us(6000, true, false, 13000, true, false), 6000),
+    CHECK(near(effective_beam_target_us(6000, true, false, 13000, true, 0), 6000),
           "front loosened level stands, no span raise");
-    // Front Phase: +3.0 ms (measured margin offset) in front mode
-    // only; off is today exactly; gated ignores it; genlock 4/6.
-    CHECK(near(effective_beam_target_us(4000, false, false, 13000, true, true), 7000),
-          "front phase on: level + 3ms");
-    CHECK(near(effective_beam_target_us(6000, false, false, 13000, true, true), 9000),
-          "front phase on loosened level");
-    CHECK(near(effective_beam_target_us(4000, false, false, 13000, false, true), 4000),
-          "gated ignores front phase");
-    CHECK(near(effective_beam_target_us(4000, false, true, 13000, true, true), 4000),
-          "genlock holds level under front phase");
-    // Both on in front: span ignored, front offset only - never stacked.
-    CHECK(near(effective_beam_target_us(4000, true, false, 13000, true, true), 7000),
-          "front both on: offset only, no span stack");
+    // Phase Target dial: 0 is today exactly (Front Phase OFF),
+    // +3 is Front Phase ON exactly, in front mode only; gated
+    // ignores it; genlock keeps 4/6.
+    CHECK(near(effective_beam_target_us(4000, false, false, 13000, true, 0), 4000),
+          "phase target 0 = today, level 4");
+    CHECK(near(effective_beam_target_us(6000, false, false, 13000, true, 0), 6000),
+          "phase target 0 = today, loosened 6");
+    CHECK(near(effective_beam_target_us(4000, false, false, 13000, true, 3), 7000),
+          "phase target +3 = old Front Phase ON");
+    CHECK(near(effective_beam_target_us(6000, false, false, 13000, true, 3), 9000),
+          "phase target +3 on loosened level");
+    // The A/B steps: -3 latency-side control, +5/+8 toward the
+    // margin p50 +3..+5 ms aim.
+    CHECK(near(effective_beam_target_us(4000, false, false, 13000, true, -3), 1000),
+          "phase target -3: level - 3ms");
+    CHECK(near(effective_beam_target_us(6000, false, false, 13000, true, -3), 3000),
+          "phase target -3 on loosened level");
+    CHECK(near(effective_beam_target_us(4000, false, false, 13000, true, 5), 9000),
+          "phase target +5");
+    CHECK(near(effective_beam_target_us(4000, false, false, 13000, true, 8), 12000),
+          "phase target +8");
+    CHECK(near(effective_beam_target_us(6000, false, false, 13000, true, 8), 14000),
+          "phase target +8 loosened lands on the 14ms clamp");
+    // Saturation: the effective target never leaves 0.5..14 ms,
+    // so -4..-6 on the 4 ms level all land on 0.5 ms and the
+    // panel lock's phase cannot rotate through the wrap.
+    CHECK(near(effective_beam_target_us(4000, false, false, 13000, true, -4), 500),
+          "phase target -4 saturates at 0.5ms");
+    CHECK(near(effective_beam_target_us(4000, false, false, 13000, true, -6), 500),
+          "phase target -6 saturates at 0.5ms");
+    CHECK(near(effective_beam_target_us(6000, false, false, 13000, true, -6), 500),
+          "phase target -6 loosened saturates at 0.5ms");
+    CHECK(near(effective_beam_target_us(6000, false, false, 13000, true, -5), 1000),
+          "phase target -5 loosened still steps");
+    // Out-of-range dial values clamp to the dial, never past it.
+    CHECK(near(effective_beam_target_us(4000, false, false, 13000, true, 99), 12000),
+          "phase target 99 clamps to +8");
+    CHECK(near(effective_beam_target_us(4000, false, false, 13000, true, -99), 500),
+          "phase target -99 clamps to -6 then saturates");
+    CHECK(near(effective_beam_target_us(4000, false, false, 13000, false, 8), 4000),
+          "gated ignores phase target");
+    CHECK(near(effective_beam_target_us(4000, false, false, 13000, false, -6), 4000),
+          "gated ignores negative phase target");
+    CHECK(near(effective_beam_target_us(4000, false, true, 13000, true, 8), 4000),
+          "genlock holds level under phase target");
+    // Span Target on in front: span ignored, dial only - never stacked.
+    CHECK(near(effective_beam_target_us(4000, true, false, 13000, true, 3), 7000),
+          "front span+dial: dial only, no span stack");
+    // Dial clamp + stored-setting migration: explicit stored
+    // value wins (0 included), legacy Front Phase ON -> +3,
+    // legacy OFF/absent -> 0.
+    CHECK(clamp_phase_target_ms(-6) == -6 && clamp_phase_target_ms(8) == 8,
+          "dial ends stand");
+    CHECK(clamp_phase_target_ms(-7) == -6 && clamp_phase_target_ms(9) == 8,
+          "dial clamps past the ends");
+    CHECK(resolve_phase_target_ms(false, 0, false) == 0,
+          "migration: nothing stored = today");
+    CHECK(resolve_phase_target_ms(false, 0, true) == 3,
+          "migration: legacy Front Phase ON = +3");
+    CHECK(resolve_phase_target_ms(true, 0, true) == 0,
+          "migration: explicit 0 beats legacy ON");
+    CHECK(resolve_phase_target_ms(true, 5, false) == 5,
+          "migration: stored +5 stands");
+    CHECK(resolve_phase_target_ms(true, -3, true) == -3,
+          "migration: stored -3 beats legacy ON");
+    CHECK(resolve_phase_target_ms(true, 99, false) == 8,
+          "migration: stored 99 clamps to +8");
+    CHECK(resolve_phase_target_ms(true, -99, false) == -6,
+          "migration: stored -99 clamps to -6");
 
     if (failures) std::printf("span_target: %d failures\n", failures);
     else std::printf("span_target: all checks passed\n");

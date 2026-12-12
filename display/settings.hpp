@@ -114,13 +114,21 @@ inline constexpr Setting<int> slack_floor_us{"slack_floor_us", 4000};
 // in TEAR front-buffer mode (flown worse there; menu row
 // disabled while TEAR is selected). Applies live within a second either way.
 inline constexpr Setting<int> span_target{"span_target", 0};
-// Front Phase (DISPLAY > ADVANCED): TEAR front-buffer mode only -
-// raise the beam target by 3.0 ms so strip 0 phases earlier and
-// the pic margin centres near 0 (display/span_target.hpp point
-// 3; offset from the flown margin p50, typically -2.5..-3.5 ms).
-// 0 is today's behaviour and the default. Span Target is ignored
-// in TEAR front mode either way (it worsened tearing flown
-// there); gated mode keeps Span Target and ignores this. Applies live within a second.
+// Phase Target (DISPLAY > ADVANCED, run 29): TEAR front-buffer
+// mode only - a dial on the beam target, -6..+8 ms in 1 ms
+// steps (display/span_target.hpp point 3). 0 is today's
+// behaviour and the default; positive phases strip 0 earlier
+// (pic margin up ~1 ms/step, latency up with it), negative
+// later (latency down, margin down). Aim: margin p50 +3..+5 ms.
+// Span Target is ignored in TEAR front mode either way (it
+// worsened tearing flown there); gated mode keeps Span Target
+// and ignores this. Applies live within a second.
+inline constexpr Setting<int> phase_target_ms{"phase_target_ms", 0};
+// Front Phase, the run 25 fixed +3.0 ms toggle Phase Target
+// replaces. The key stays for migration and rollback: a stored
+// 1 with no phase_target_ms stored migrates to +3 at startup,
+// and the menu mirrors the dial back here (1 only at +3) so a
+// rollback build reads the phase it understands.
 inline constexpr Setting<int> front_phase{"front_phase", 0};
 // Camera Lock (DISPLAY > ADVANCED): the air unit's camera held on a
 // capture-time grid this screen sends (display/cam_lock.hpp), trimming

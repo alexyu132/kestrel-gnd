@@ -373,11 +373,12 @@ class Ar9311Screen final : public PlaneScreen {
     // mutex_ then span_dist_mu_) and read on the run thread (tick,
     // span_dist_mu_ only) - lock order is always mutex_ first.
     std::atomic<bool> span_target_{false};
-    // Front Phase (DISPLAY > ADVANCED, default off = today): TEAR
-    // front mode only, beam target +3.0 ms (the measured margin
-    // offset, display/span_target.hpp point 3). Span Target is
-    // ignored in TEAR front mode; gated keeps it and ignores this.
-    std::atomic<bool> front_phase_{false};
+    // Phase Target (DISPLAY > ADVANCED, default 0 = today): TEAR
+    // front mode only, beam target dial -6..+8 ms in 1 ms steps
+    // (display/span_target.hpp point 3; +3 was Front Phase ON).
+    // Span Target is ignored in TEAR front mode; gated keeps it
+    // and ignores this.
+    std::atomic<int> phase_target_ms_{0};
     display::SpanDistribution span_dist_;
     std::mutex span_dist_mu_;
     double span_target_applied_ = -1;  // run thread: last effective target logged
@@ -895,33 +896,40 @@ class Ar9311Screen final : public PlaneScreen {
             if (clock_lock_.beam_target_us() < min_level)
                 clock_lock_.set_beam_target_us(slack_floor_.level_us());
         }
-        // Span Target / Front Phase: the live beam target from the
-        // walk's level (display/span_target.hpp). Span Target raises
-        // it to the span-derived value in gated mode only - ignored
-        // in TEAR front mode, where it worsened tearing flown.
-        // Front Phase adds the measured +3.0 ms margin offset in
-        // TEAR front mode only, strip 0 earlier so the pic margin
-        // centres near 0. Both default off = the level exactly.
-        // Runs after the walk so a loosening/step this second is the
-        // level it raises from; turning a setting off returns the
-        // target to the level at the next tick. Camera Lock reads
-        // beam_target_us() below, so its anchor shifts through the
-        // existing target-moved path (sign: cam_lock.hpp).
+        // Span Target / Phase Target: the live beam target from
+        // the walk's level (display/span_target.hpp). Span Target
+        // raises it to the span-derived value in gated mode only
+        // - ignored in TEAR front mode, where it worsened tearing
+        // flown. Phase Target shifts it by the dial (-6..+8 ms,
+        // clamped 0.5..14 ms) in TEAR front mode only. Both at
+        // their defaults (off / 0) = the level exactly. Runs
+        // after the walk so a loosening/step this second is the
+        // level it shifts from; returning the dial to 0 returns
+        // the target to the level at the next tick. A negative
+        // dial sits below the walk's floor on purpose - the
+        // min-level guard above resets to the level each tick
+        // and this block re-applies the dial, so the live target
+        // the lock and Camera Lock read is the dial's. Camera
+        // Lock reads beam_target_us() below, so its anchor shifts
+        // through the existing target-moved path (sign:
+        // cam_lock.hpp).
         {
             double p95;
             { std::lock_guard<std::mutex> lock(span_dist_mu_); p95 = span_dist_.p95_us(); }
             const bool front = beam_tear_.load();
+            const int phase_ms = phase_target_ms_.load();
             const double eff = display::effective_beam_target_us(
                 slack_floor_.level_us(), span_target_.load(), genlock_.load(), p95,
-                front, front_phase_.load());
+                front, phase_ms);
             if (eff != clock_lock_.beam_target_us())
                 clock_lock_.set_beam_target_us(eff);
             if (eff != span_target_applied_) {
-                if (span_target_.load() || front_phase_.load())
-                    printf("display: beam target %.1f ms (span target %s, front phase %s, span p95 %.1f ms, walk level %.1f ms)\n",
+                if (span_target_.load() || phase_ms != 0)
+                    printf("display: beam target %.1f ms (span target %s, phase target %+d ms%s, span p95 %.1f ms, walk level %.1f ms)\n",
                            eff / 1000.0,
                            span_target_.load() ? (front ? "ignored-front" : "on") : "off",
-                           front_phase_.load() ? (front ? "on" : "ignored-gated") : "off",
+                           phase_ms,
+                           phase_ms == 0 ? " (today)" : front ? (genlock_.load() ? " ignored-genlock" : "") : " ignored-gated",
                            p95 >= 0 ? p95 / 1000.0 : -1.0,
                            slack_floor_.level_us() / 1000.0);
                 span_target_applied_ = eff;
@@ -1005,7 +1013,7 @@ class Ar9311Screen final : public PlaneScreen {
                 }
             } else if (cam_target != cam_target_us_ || lead_us != cam_lead_us_) {
                 // Target moved (floor step, loosening, degraded target,
-                // Front Phase, Commit Lead): shift the anchor by
+                // Phase Target, Commit Lead): shift the anchor by
                 // cam_lock_anchor_shift_us - a target raise captures
                 // EARLIER (negative anchor delta), a lead drop
                 // captures later by the lead delta. The target term's
@@ -1227,7 +1235,7 @@ class Ar9311Screen final : public PlaneScreen {
                 r0_queue_sum_us_ = r0_queue_max_us_ = 0;
                 r0_queue_n_ = 0;
             }
-            printf("screen lock: slack min %.0f p01 %.0f p05 %.0f p50 %.0f p95 %.0f us (target %.0f), trim %+.1f ppm, camera %+.1f ppm%s, refresh %.2f us, off-median %u, late flips %u, replaced whole %u early-next %u early-whole %u, in order %us (held dropped %u), beam %s shown %llu adopted %llu late %llu refused %llu, latency %.0f ms, genlock %s, n3 %s, camlock %s, pacing n %u int p50 %.0f p95 %.0f sd %.0f us late %u burst %u gaps %u, span %.1f ms, degraded duty %.1f%% (%llu/%llu s, %u trips), presented 1x %u 2x %u 3x+ %u burst %u, pic margin p50 %.0f min %.0f us n %u, r0->commit %.0f commit->flip %.0f us, torn-all %u severe %u, span p95 %.1f ms span-target %s front-phase %s, drift %+.0f ppm clamp fit/base/cap %u/%u/%u, r0 queue mean %.0f max %.0f us\n",
+            printf("screen lock: slack min %.0f p01 %.0f p05 %.0f p50 %.0f p95 %.0f us (target %.0f), trim %+.1f ppm, camera %+.1f ppm%s, refresh %.2f us, off-median %u, late flips %u, replaced whole %u early-next %u early-whole %u, in order %us (held dropped %u), beam %s shown %llu adopted %llu late %llu refused %llu, latency %.0f ms, genlock %s, n3 %s, camlock %s, pacing n %u int p50 %.0f p95 %.0f sd %.0f us late %u burst %u gaps %u, span %.1f ms, degraded duty %.1f%% (%llu/%llu s, %u trips), presented 1x %u 2x %u 3x+ %u burst %u, pic margin p50 %.0f min %.0f us n %u, r0->commit %.0f commit->flip %.0f us, torn-all %u severe %u, span p95 %.1f ms span-target %s phase-target %+d ms%s, drift %+.0f ppm clamp fit/base/cap %u/%u/%u, r0 queue mean %.0f max %.0f us\n",
                    lock_slacks_.front(), at(0.01), at(0.05), at(0.5), at(0.95), shown_target_us, ppm,
                    clock_lock_.base_ppm(), clock_lock_.estimated() ? "" : " (not yet)", P, lock_late_,
                    lock_missed_vblanks_, lock_replaced_.exchange(0),
@@ -1252,7 +1260,10 @@ class Ar9311Screen final : public PlaneScreen {
                          const double p95 = span_dist_.p95_us();
                          return p95 >= 0 ? p95 / 1000.0 : -1.0; }(),
                    span_target_.load() ? (beam_tear_.load() ? "ignored-front" : "on") : "off",
-                   front_phase_.load() ? (beam_tear_.load() ? "on" : "ignored-gated") : "off",
+                   phase_target_ms_.load(),
+                   phase_target_ms_.load() == 0 ? ""
+                       : beam_tear_.load() ? (genlock_.load() ? " ignored-genlock" : "")
+                                           : " ignored-gated",
                    clock_lock_.drift_ppm(), clock_lock_.fit_clamp_hits(),
                    clock_lock_.base_clamp_hits(), clock_lock_.drift_cap_hits(),
                    r0_queue_mean, r0_queue_max);
@@ -1849,16 +1860,20 @@ class Ar9311Screen final : public PlaneScreen {
                on ? "gated beam target from span p95, clamp 4-8 ms, ignored in TEAR front mode, live within 1 s"
                   : "today's beam target, live within 1 s");
     }
-    // Front Phase: on/off only; the tick adds the measured +3.0 ms
-    // margin offset to the beam target in TEAR front mode and
-    // applies it within a second either way (off returns the
-    // target to the walk level at the next tick). Gated/OFF modes
-    // ignore it; genlock keeps 4/6 ms.
-    void set_front_phase(bool on) override {
-        if (on == front_phase_.exchange(on)) return;
-        printf("display: front phase %s (%s)\n", on ? "on" : "off",
-               on ? "TEAR front beam target +3.0 ms, strip 0 earlier, margin centred near 0, live within 1 s"
-                  : "today's TEAR front phase, live within 1 s");
+    // Phase Target: the tick shifts the beam target by the dial
+    // in TEAR front mode and applies it within a second either
+    // way (0 returns the target to the walk level at the next
+    // tick). Gated/OFF modes ignore it; genlock keeps 4/6 ms.
+    // Out-of-range values clamp, so a hand-edited settings value
+    // cannot run the target past the dial.
+    void set_phase_target_ms(int ms) override {
+        ms = display::clamp_phase_target_ms(ms);
+        if (ms == phase_target_ms_.exchange(ms)) return;
+        printf("display: phase target %+d ms (%s)\n", ms,
+               ms == 0 ? "today's TEAR front phase, live within 1 s"
+               : ms == display::kPhaseTargetLegacyOnMs
+                   ? "TEAR front beam target +3 ms, strip 0 earlier - the old Front Phase ON, live within 1 s"
+                   : "TEAR front beam target shifted by the dial (clamped 0.5..14 ms), strip 0 earlier if positive, later if negative, live within 1 s");
     }
     void set_race_slack_raise_us(int us) override {
         const double raise = us == 4000 ? 4000.0 : 0.0;

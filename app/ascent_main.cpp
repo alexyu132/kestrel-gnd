@@ -7,6 +7,7 @@
 #include "display/mode_trial.hpp"
 #include "dvr/format_card.hpp"
 #include "display/settings.hpp"
+#include "display/span_target.hpp"
 #include "platform/software.hpp"
 #include "platform/native_panel.hpp"
 #include "bsp/bsp.hpp"
@@ -309,9 +310,26 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
         // Span Target (saved setting, default off): beam target from
         // the measured span p95. Applies live within a second.
         receiver.screen->set_span_target(settings.get(display::setting::span_target) != 0);
-        // Front Phase (saved setting, default off): TEAR front
-        // beam target +3.0 ms. Applies live within a second.
-        receiver.screen->set_front_phase(settings.get(display::setting::front_phase) != 0);
+        // Phase Target (saved setting, default 0 = today): TEAR
+        // front beam target dial -6..+8 ms, replacing Front
+        // Phase. Migration: no phase_target_ms stored yet, a
+        // legacy front_phase=1 becomes +3 (its exact behaviour)
+        // and the resolved value is written back, so the dial
+        // the menu shows is the phase that runs; an explicit
+        // stored dial always wins. Applies live within a second.
+        {
+            const bool stored = !settings.text(display::setting::phase_target_ms).empty();
+            const int phase_ms = display::resolve_phase_target_ms(
+                stored, settings.get(display::setting::phase_target_ms),
+                settings.get(display::setting::front_phase) != 0);
+            if (!stored) {
+                settings.set(display::setting::phase_target_ms, phase_ms);
+                settings.flush();
+                if (phase_ms != 0)
+                    printf("display: phase target %+d ms (migrated from stored Front Phase ON)\n", phase_ms);
+            }
+            receiver.screen->set_phase_target_ms(phase_ms);
+        }
         auto preview_sink=std::make_shared<PreviewSink>(thumbnails,receiver.screen);
         auto source_decoder=std::make_shared<hal::SourceDecoder>([&] {
             return platform::make_software_decoder(o.platform,codec,preview_sink,&stop);
@@ -597,13 +615,23 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
                 return std::string(on ? "Span target on - live within 1 s: gated beam target from span p95 (clamp 4-8 ms), ignored in TEAR front mode"
                                       : "Span target off - live within 1 s: today's beam target");
             }
-            if(id=="front_phase") {
-                const bool on = value != 0;
-                settings.set(display::setting::front_phase, on ? 1 : 0);
+            if(id=="phase_target") {
+                if(value < display::kPhaseTargetMinMs || value > display::kPhaseTargetMaxMs)
+                    throw std::runtime_error("Phase target is -6 to +8 ms in 1 ms steps");
+                settings.set(display::setting::phase_target_ms, value);
+                // Mirror the legacy key for rollback builds: 1
+                // only at +3, the old Front Phase ON exactly.
+                settings.set(display::setting::front_phase,
+                             value == display::kPhaseTargetLegacyOnMs ? 1 : 0);
                 settings.flush();
-                receiver.screen->set_front_phase(on);
-                return std::string(on ? "Front phase on - live within 1 s: TEAR front beam target +3.0 ms, strip 0 earlier, watch pic margin p50/severe/pacing sd/degraded duty"
-                                      : "Front phase off - live within 1 s: today's TEAR front phase");
+                receiver.screen->set_phase_target_ms(value);
+                return std::string(value == 0 ? "Phase target 0 ms - live within 1 s: today's TEAR front phase"
+                                   : value == display::kPhaseTargetLegacyOnMs
+                                       ? "Phase target +3 ms - live within 1 s: TEAR front beam target +3 ms, strip 0 earlier (the old Front Phase ON), watch pic margin p50/min, severe, degraded duty"
+                                       : "Phase target " + std::string(value > 0 ? "+" : "") + std::to_string(value) +
+                                         " ms - live within 1 s: TEAR front beam target shifted by the dial (clamped 0.5..14 ms), strip 0 " +
+                                         (value > 0 ? "earlier, margin up, latency up" : "later, margin down, latency down") +
+                                         "; watch pic margin p50/min, severe, degraded duty - aim margin p50 +3..+5 ms");
             }
             if(id=="dvr_mode") {
                 const bool on = value != 0;
@@ -960,11 +988,16 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
             span_target_control.value=settings.get(display::setting::span_target);
             span_target_control.text=span_target_control.value ? "ON" : "OFF";
             span_target_control.choices={{0,"OFF"},{1,"ON"}};
-            auto& front_phase_control=model.backend.controls["front_phase"];
-            front_phase_control={}; front_phase_control.known=true; front_phase_control.enabled=true;
-            front_phase_control.value=settings.get(display::setting::front_phase);
-            front_phase_control.text=front_phase_control.value ? "ON" : "OFF";
-            front_phase_control.choices={{0,"OFF"},{1,"ON"}};
+            auto& phase_target_control=model.backend.controls["phase_target"];
+            phase_target_control={}; phase_target_control.known=true; phase_target_control.enabled=true;
+            phase_target_control.value=display::clamp_phase_target_ms(
+                settings.get(display::setting::phase_target_ms));
+            phase_target_control.text=(phase_target_control.value > 0 ? "+" : "") +
+                std::to_string(phase_target_control.value) + " ms";
+            phase_target_control.choices.clear();
+            for(int ms=display::kPhaseTargetMinMs; ms<=display::kPhaseTargetMaxMs; ++ms)
+                phase_target_control.choices.push_back(
+                    {ms, (ms > 0 ? "+" : "") + std::to_string(ms) + " ms"});
             auto& dvr_mode_control=model.backend.controls["dvr_mode"];
             dvr_mode_control={}; dvr_mode_control.known=true; dvr_mode_control.enabled=true;
             dvr_mode_control.value=settings.get(dvr::setting::dvr_strip_tracks) ? 1 : 0;
