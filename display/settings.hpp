@@ -141,6 +141,18 @@ inline constexpr Setting<int> front_phase{"front_phase", 0};
 // state, so the A/B compares settle time, pacing and glass on
 // the same log fields. Applies live within a second.
 inline constexpr Setting<int> estimator_mode{"estimator_mode", 0};
+// Tear Fallback (DISPLAY > ADVANCED, run 32): the degraded
+// fallback that suspends beam racing into whole-picture timing
+// for the hold after 2 consecutive bad seconds (severe tears
+// over budget, display/span_target.hpp point 4). 1 ON is
+// today's behaviour and the default. 0 OFF never suspends -
+// TEAR stays front-buffer however deep the severe tears run,
+// and switching OFF mid-hold restores racing within a second;
+// severe/torn counting and logging continue either way, so the
+// log shows the seconds that would have tripped. Either way,
+// no trip in the first 10 s after link-up (settle inhibit).
+// Applies live within a second.
+inline constexpr Setting<int> tear_fallback{"tear_fallback", 1};
 // Camera Lock (DISPLAY > ADVANCED): the air unit's camera held on a
 // capture-time grid this screen sends (display/cam_lock.hpp), trimming
 // its frame length instead of the panel chasing it. Off by default -

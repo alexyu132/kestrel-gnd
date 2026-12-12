@@ -351,11 +351,21 @@ class Ar9311Screen final : public PlaneScreen {
     // limit-cycles (30 s degraded, 1 s racing, repeat). Same grace at
     // startup, so a normal connect does not degrade on its own transient.
     std::atomic<bool> beam_degraded_{false};
-    uint64_t degrade_until_us_ = 0;  // run thread only
-    // Atomic: set_beam_race_mode (menu thread) writes this on every mode
-    // change, clock_lock_tick (run thread) reads and writes it. A plain
-    // uint64_t would be a data race between the threads.
-    std::atomic<uint64_t> degrade_grace_until_us_{0};
+    // The degraded trip state machine (display/span_target.hpp
+    // point 4): run thread only, beam_degraded_ mirrors its
+    // degraded() for the decoder thread. A mode change arrives
+    // from the menu thread as the flag below; the tick consumes
+    // it on the next judged second, so the grace anchors when
+    // pictures are actually flowing, not at the toggle.
+    display::DegradedFallback degrade_;
+    std::atomic<bool> degrade_mode_changed_{false};
+    // Tear Fallback (DISPLAY > ADVANCED, run 32, default ON =
+    // today's degraded trip exactly): OFF never suspends racing
+    // into whole-picture timing, however many severe tears a
+    // second runs; severe/torn counting and logging continue,
+    // so the log still shows what would have tripped. Menu
+    // thread writes, the tick reads it within a second.
+    std::atomic<bool> tear_fallback_{true};
     // Per second, run thread only. degrade_torn_ counts SEVERE tears
     // only (margin <= -8 ms, display/span_target.hpp): a shallow
     // negative margin at 1080p span 10-11.6 ms is structural on
@@ -415,7 +425,6 @@ class Ar9311Screen final : public PlaneScreen {
     // whether the event change mattered.
     double r0_queue_sum_us_ = 0, r0_queue_max_us_ = 0;
     unsigned r0_queue_n_ = 0;
-    unsigned degrade_bad_s_ = 0;  // consecutive bad seconds (trip at 2)
     bool pacing_racing_ = false;  // ready event pacing_ is fed with
     display::DegradedDuty duty_;
     std::atomic<double> span_ewma_us_{-1};
@@ -458,7 +467,7 @@ class Ar9311Screen final : public PlaneScreen {
     // 30 s penalty box was the stutter; phase-reliability design
     // section 4). Race Mode R2 asks the same 5. Applies to the next
     // trip, never retroactively; restore grace stays 10 s, and the
-    // trip needs 2 consecutive bad seconds (degrade_bad_s_).
+    // trip needs 2 consecutive bad seconds (degrade_, span_target.hpp).
     std::atomic<int> degraded_hold_s_{5};
     // A live-target raise the menu thread already applied (floor raise
     // or genlock on), for the walk's level to sync to at its next
@@ -771,6 +780,17 @@ class Ar9311Screen final : public PlaneScreen {
         const double interval = double(ready.back() - ready.front()) / double(ready.size() - 1);
         if (std::fabs(interval / refresh_us_ - 1) > 0.03) { degrade_torn_ = degrade_torn_all_ = degrade_refused_ = 0; set_in_order(false); cam_lock_bad_second(); return; }
         cam_bad_s_ = 0;
+        // A judged second: pictures are flowing 1:1. A mode change
+        // since the last one lands here (grace from now, pictures
+        // flowing, not from the toggle), and a judged gap means
+        // link-up - the settle inhibit anchors here (run 32,
+        // display/span_target.hpp point 4), because the old
+        // mode-set grace had expired long before a cold link
+        // settled and trips clustered in the transient.
+        if (degrade_mode_changed_.exchange(false)) degrade_.mode_changed(now);
+        if (degrade_.note_judged(now) && beam_race_)
+            printf("display: degraded settle inhibit 10 s from link-up (tear fallback %s) - severe tears counted, no degraded trip while the phase settles\n",
+                   tear_fallback_.load() ? "on" : "off");
         const double P = refresh_us_, V = double(vblank_us);
         // Estimator sample qualification, judged once for both
         // estimators (the panel-lock branch below reuses it):
@@ -1255,7 +1275,7 @@ class Ar9311Screen final : public PlaneScreen {
             if (!beam_race_) std::snprintf(beam_state, sizeof(beam_state), "off");
             else if (beam_degraded_.load()) {
                 const long long remain_s =
-                    (long long)((degrade_until_us_ > now ? degrade_until_us_ - now : 0) / 1000000);
+                    (long long)((degrade_.until_us() > now ? degrade_.until_us() - now : 0) / 1000000);
                 std::snprintf(beam_state, sizeof(beam_state), "%s degraded %llds left",
                               beam_tear_ ? "tear" : "on", remain_s);
             } else std::snprintf(beam_state, sizeof(beam_state), "%s", beam_tear_ ? "tear-front" : "on");
@@ -1292,7 +1312,7 @@ class Ar9311Screen final : public PlaneScreen {
                 r0_queue_sum_us_ = r0_queue_max_us_ = 0;
                 r0_queue_n_ = 0;
             }
-            printf("screen lock: slack min %.0f p01 %.0f p05 %.0f p50 %.0f p95 %.0f us (target %.0f), trim %+.1f ppm, camera %+.1f ppm%s, refresh %.2f us, off-median %u, late flips %u, replaced whole %u early-next %u early-whole %u, in order %us (held dropped %u), beam %s shown %llu adopted %llu late %llu refused %llu, latency %.0f ms, genlock %s, n3 %s, camlock %s, pacing n %u int p50 %.0f p95 %.0f sd %.0f us late %u burst %u gaps %u, span %.1f ms, degraded duty %.1f%% (%llu/%llu s, %u trips), presented 1x %u 2x %u 3x+ %u burst %u, pic margin p50 %.0f min %.0f us n %u, r0->commit %.0f commit->flip %.0f us, torn-all %u severe %u, span p95 %.1f ms span-target %s phase-target %+d ms%s, drift %+.0f ppm clamp fit/base/cap %u/%u/%u, r0 queue mean %.0f max %.0f us, estimator %s lsq n %u span %.1f s rms %.0f us rate %+.1f ppm %s settle %.1f s rejected %u\n",
+            printf("screen lock: slack min %.0f p01 %.0f p05 %.0f p50 %.0f p95 %.0f us (target %.0f), trim %+.1f ppm, camera %+.1f ppm%s, refresh %.2f us, off-median %u, late flips %u, replaced whole %u early-next %u early-whole %u, in order %us (held dropped %u), beam %s shown %llu adopted %llu late %llu refused %llu, latency %.0f ms, genlock %s, n3 %s, camlock %s, pacing n %u int p50 %.0f p95 %.0f sd %.0f us late %u burst %u gaps %u, span %.1f ms, degraded duty %.1f%% (%llu/%llu s, %u trips), presented 1x %u 2x %u 3x+ %u burst %u, pic margin p50 %.0f min %.0f us n %u, r0->commit %.0f commit->flip %.0f us, torn-all %u severe %u, span p95 %.1f ms span-target %s phase-target %+d ms%s, drift %+.0f ppm clamp fit/base/cap %u/%u/%u, r0 queue mean %.0f max %.0f us, estimator %s lsq n %u span %.1f s rms %.0f us rate %+.1f ppm %s settle %.1f s rejected %u, tear-fallback %s inhibit %.0f s\n",
                    lock_slacks_.front(), at(0.01), at(0.05), at(0.5), at(0.95), shown_target_us, ppm,
                    clock_lock_.base_ppm(), clock_lock_.estimated() ? "" : " (not yet)", P, lock_late_,
                    lock_missed_vblanks_, lock_replaced_.exchange(0),
@@ -1330,7 +1350,9 @@ class Ar9311Screen final : public PlaneScreen {
                    clock_lock_.lsq_fit().settled ? "settled"
                        : clock_lock_.lsq_fit().valid ? "acquiring" : "forming",
                    clock_lock_.lsq_fit().settle_s,
-                   clock_lock_.lsq_fit().rejected);
+                   clock_lock_.lsq_fit().rejected,
+                   tear_fallback_.load() ? "on" : "off",
+                   degrade_.inhibit_remaining_s(now));
             {
                 // Per-strip stage means this window (run 30):
                 // enc/rf/dec ms per strip, the profile the glass
@@ -1380,31 +1402,31 @@ class Ar9311Screen final : public PlaneScreen {
         // screen takes whole pictures only (queue_frame, below), so the
         // torn/refused counters read 0 and the mode cannot re-trip until
         // it restores. Restoring re-enables the ClockLock racing flag; the
-        // 10 s grace covers the phase re-convergence.
-        if (beam_race_ && beam_degraded_ && now >= degrade_until_us_) {
-            beam_degraded_.store(false);
-            degrade_bad_s_ = 0;
-            degrade_grace_until_us_.store(now + 10000000);
-            clock_lock_.set_beam_race(true);
-            printf("display: beam racing restored\n");
-        } else if (beam_race_ && !beam_degraded_ &&
-                   now >= degrade_grace_until_us_.load()) {
-            // Trip hysteresis: 2 consecutive bad seconds, so one
-            // resend burst or a restore transient cannot suspend
-            // racing; a clean second resets the count.
-            if (display::degraded_bad_second(degrade_torn_, degrade_refused_)) {
-                if (++degrade_bad_s_ >= 2) {
-                    beam_degraded_.store(true);
-                    duty_.trip();
-                    degrade_bad_s_ = 0;
-                    const int hold_s = degraded_hold_s_.load();
-                    degrade_until_us_ = now + (uint64_t)hold_s * 1000000ULL;
-                    clock_lock_.set_beam_race(false);
-                    printf("display: beam racing degraded for %d s (severe torn %u torn-all %u refused %u in 1 s, 2 bad seconds) - whole-picture timing\n",
-                           hold_s, degrade_torn_, degrade_torn_all_, degrade_refused_);
-                }
-            } else {
-                degrade_bad_s_ = 0;
+        // 10 s grace covers the phase re-convergence. Run 32
+        // (span_target.hpp point 4): Tear Fallback OFF never trips
+        // (and restores a hold in progress at this tick), and the
+        // 10 s settle inhibit from link-up holds trips off while
+        // the phase settles; bad seconds do not accumulate under
+        // either, so nothing stale trips when they lift. The
+        // severe/torn counters above keep counting either way.
+        {
+            const bool fallback_on = tear_fallback_.load();
+            const int hold_s = degraded_hold_s_.load();
+            const auto action = degrade_.tick(
+                now, beam_race_.load(),
+                display::degraded_bad_second(degrade_torn_, degrade_refused_),
+                fallback_on, hold_s);
+            if (action == display::DegradedFallback::Action::Restore) {
+                beam_degraded_.store(false);
+                clock_lock_.set_beam_race(true);
+                printf("display: beam racing restored%s\n",
+                       fallback_on ? "" : " (tear fallback off)");
+            } else if (action == display::DegradedFallback::Action::Trip) {
+                beam_degraded_.store(true);
+                duty_.trip();
+                clock_lock_.set_beam_race(false);
+                printf("display: beam racing degraded for %d s (severe torn %u torn-all %u refused %u in 1 s, 2 bad seconds, tear fallback on) - whole-picture timing\n",
+                       hold_s, degrade_torn_, degrade_torn_all_, degrade_refused_);
             }
         }
         degrade_torn_ = degrade_torn_all_ = degrade_refused_ = 0;
@@ -1878,7 +1900,7 @@ class Ar9311Screen final : public PlaneScreen {
         const bool tear = mode == 2;
         if (on == beam_race_ && tear == beam_tear_) return;
         beam_degraded_.store(false);
-        degrade_grace_until_us_.store(clock_us() + 10000000);
+        degrade_mode_changed_.store(true);  // tick: grace + count reset
         beam_race_ = on;
         beam_tear_ = tear;
         clock_lock_.set_beam_race(on);
@@ -1995,6 +2017,16 @@ class Ar9311Screen final : public PlaneScreen {
                mode == 1 ? "lsq-4s" : "current",
                mode == 1 ? "least squares over last 4 s of camera timestamps, rate from fit, phase from fitted line, live within 1 s"
                          : "today's estimator stack, live within 1 s");
+    }
+    // Tear Fallback: the tick reads the atomic within a second.
+    // OFF never trips degraded and restores a hold in progress
+    // at the next tick; severe/torn counting continues either
+    // way (span_target.hpp point 4).
+    void set_tear_fallback(bool on) override {
+        if (on == tear_fallback_.exchange(on)) return;
+        printf("display: tear fallback %s (%s)\n", on ? "on" : "off",
+               on ? "2 bad seconds suspend racing into whole-picture timing for the hold, live within 1 s"
+                  : "racing never suspends, however deep the severe tears; counting/logging continue, live within 1 s");
     }
     void set_race_slack_raise_us(int us) override {
         const double raise = us == 4000 ? 4000.0 : 0.0;

@@ -65,6 +65,12 @@ class PlaneScreen : public hal::FrameSink {
     // 1 LSQ-4S (4 s least squares over camera timestamps).
     // Applies live; other screens ignore it.
     virtual void set_estimator_mode(int) {}
+    // Tear Fallback (Ar9311Screen only): ON (default) is today's
+    // degraded trip - 2 bad seconds suspend racing into
+    // whole-picture timing for the hold. OFF never suspends;
+    // severe/torn counting continues. Applies live; other
+    // screens ignore it.
+    virtual void set_tear_fallback(bool) {}
     // Race Mode's raise of the effective Slack Floor (us, 0 none) and
     // its Degraded Hold (seconds, 30 today): the user's Slack Floor
     // is a permission ceiling, the ladder may raise the effective

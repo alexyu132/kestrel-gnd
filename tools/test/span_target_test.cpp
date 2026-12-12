@@ -161,6 +161,151 @@ int main() {
     CHECK(resolve_phase_target_ms(true, -99, false) == -6,
           "migration: stored -99 clamps to -6");
 
+    // Tear Fallback + settle inhibit (run 32, span_target.hpp
+    // point 4). Times in us, one tick a second, hold 5 s.
+    {
+        using Action = DegradedFallback::Action;
+        const uint64_t S = 1000000;
+        // OFF never trips, however many bad seconds run, and
+        // the count never accumulates behind it.
+        {
+            DegradedFallback d;
+            d.note_judged(100 * S);  // link-up, inhibit starts
+            for (int i = 0; i < 30; ++i) {
+                const uint64_t now = (100 + i) * S;
+                d.note_judged(now);
+                CHECK(d.tick(now, true, true, false, 5) == Action::None,
+                      "fallback off: bad second %d no trip", i);
+            }
+            CHECK(!d.degraded() && d.bad_s() == 0,
+                  "fallback off: never degraded, no stale count");
+        }
+        // ON: inhibit blocks the first 10 s from link-up even
+        // on continuous bad seconds, stale counts do not trip
+        // the second it lifts, then 2 fresh bad seconds trip
+        // exactly as before; hold serves, restore, grace.
+        {
+            DegradedFallback d;
+            CHECK(d.note_judged(100 * S), "first judged is link-up");
+            for (int i = 0; i < 10; ++i) {
+                const uint64_t now = (100 + i) * S;
+                if (i) CHECK(!d.note_judged(now), "steady judged, no relink");
+                CHECK(d.inhibit_active(now), "inhibit active at +%d s", i);
+                CHECK(d.tick(now, true, true, true, 5) == Action::None,
+                      "inhibit: bad second +%d s no trip", i);
+                CHECK(d.bad_s() == 0, "inhibit: no accumulation +%d s", i);
+            }
+            // Inhibit lifts at +10 s: first bad second only
+            // counts 1 (no stale trip), second trips.
+            d.note_judged(110 * S);
+            CHECK(!d.inhibit_active(110 * S), "inhibit lifts at +10 s");
+            CHECK(d.tick(110 * S, true, true, true, 5) == Action::None &&
+                      d.bad_s() == 1,
+                  "post-inhibit first bad second counts, no stale trip");
+            CHECK(d.tick(111 * S, true, true, true, 5) == Action::Trip &&
+                      d.degraded(),
+                  "post-inhibit second bad second trips");
+            CHECK(d.until_us() == 116 * S, "hold is 5 s");
+            for (int i = 112; i < 116; ++i) {
+                d.note_judged(i * S);
+                CHECK(d.tick(i * S, true, false, true, 5) == Action::None &&
+                          d.degraded(),
+                      "hold serves at %d s", i);
+            }
+            d.note_judged(116 * S);
+            CHECK(d.tick(116 * S, true, false, true, 5) == Action::Restore &&
+                      !d.degraded(),
+                  "restore when the hold expires");
+            // Restore grace: 10 s of bad seconds cannot re-trip
+            // or accumulate; then 2 fresh bad seconds trip again.
+            for (int i = 117; i < 126; ++i) {
+                d.note_judged(i * S);
+                CHECK(d.tick(i * S, true, true, true, 5) == Action::None &&
+                          d.bad_s() == 0,
+                      "restore grace holds at %d s", i);
+            }
+            d.note_judged(126 * S);
+            CHECK(d.tick(126 * S, true, true, true, 5) == Action::None,
+                  "grace lifted: first bad second counts");
+            d.note_judged(127 * S);
+            CHECK(d.tick(127 * S, true, true, true, 5) == Action::Trip,
+                  "grace lifted: second bad second re-trips");
+        }
+        // OFF mid-hold restores at the next tick; flipping back
+        // ON inside the restore grace cannot instant-trip.
+        {
+            DegradedFallback d;
+            d.note_judged(0 + 100 * S);
+            for (int i = 100; i <= 111; ++i) {
+                d.note_judged(i * S);
+                d.tick(i * S, true, true, true, 5);
+            }
+            CHECK(d.degraded(), "tripped before mid-hold off");
+            d.note_judged(112 * S);
+            CHECK(d.tick(112 * S, true, false, false, 5) == Action::Restore &&
+                      !d.degraded(),
+                  "fallback off mid-hold restores at once");
+            d.note_judged(113 * S);
+            CHECK(d.tick(113 * S, true, true, true, 5) == Action::None &&
+                      d.bad_s() == 0,
+                  "back on inside grace: no instant trip");
+        }
+        // Relink after a judged gap re-arms the inhibit; a
+        // clean second resets the count; racing off never trips.
+        {
+            DegradedFallback d;
+            d.note_judged(100 * S);
+            for (int i = 100; i <= 110; ++i) {
+                d.note_judged(i * S);
+                d.tick(i * S, true, false, true, 5);
+            }
+            d.note_judged(111 * S);
+            CHECK(d.tick(111 * S, true, true, true, 5) == Action::None &&
+                      d.bad_s() == 1,
+                  "one bad second counts");
+            d.note_judged(112 * S);
+            CHECK(d.tick(112 * S, true, false, true, 5) == Action::None &&
+                      d.bad_s() == 0,
+                  "clean second resets the count");
+            // 20 s with no judged second (link drop), then back:
+            // link-up again, inhibit re-armed.
+            CHECK(d.note_judged(133 * S), "relink after gap is link-up");
+            CHECK(d.inhibit_active(133 * S) &&
+                      d.inhibit_remaining_s(133 * S) > 9.9,
+                  "relink inhibit re-armed 10 s");
+            CHECK(d.tick(133 * S, true, true, true, 5) == Action::None,
+                  "relink bad second inhibited");
+            // Racing off: no trip, no accumulation.
+            DegradedFallback e;
+            e.note_judged(100 * S);
+            for (int i = 100; i < 120; ++i) {
+                e.note_judged(i * S);
+                CHECK(e.tick(i * S, false, true, true, 5) == Action::None,
+                      "racing off: no trip at %d s", i);
+            }
+            CHECK(!e.degraded() && e.bad_s() == 0,
+                  "racing off: never degraded");
+        }
+        // Mode change clears a hold and the stale count, grace
+        // from the change.
+        {
+            DegradedFallback d;
+            d.note_judged(100 * S);
+            for (int i = 100; i <= 111; ++i) {
+                d.note_judged(i * S);
+                d.tick(i * S, true, true, true, 5);
+            }
+            CHECK(d.degraded(), "tripped before mode change");
+            d.mode_changed(112 * S);
+            CHECK(!d.degraded() && d.bad_s() == 0,
+                  "mode change clears degraded and count");
+            d.note_judged(113 * S);
+            CHECK(d.tick(113 * S, true, true, true, 5) == Action::None &&
+                      d.bad_s() == 0,
+                  "mode-change grace holds");
+        }
+    }
+
     if (failures) std::printf("span_target: %d failures\n", failures);
     else std::printf("span_target: all checks passed\n");
     return failures ? 1 : 0;

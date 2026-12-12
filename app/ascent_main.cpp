@@ -333,6 +333,9 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
         // Estimator (saved setting, default CURRENT = today):
         // LSQ-4S actuates on the shadow fit that runs either way.
         receiver.screen->set_estimator_mode(settings.get(display::setting::estimator_mode));
+        // Tear Fallback (saved setting, default ON = today):
+        // OFF never suspends racing into whole-picture timing.
+        receiver.screen->set_tear_fallback(settings.get(display::setting::tear_fallback) != 0);
         auto preview_sink=std::make_shared<PreviewSink>(thumbnails,receiver.screen);
         auto source_decoder=std::make_shared<hal::SourceDecoder>([&] {
             return platform::make_software_decoder(o.platform,codec,preview_sink,&stop);
@@ -644,6 +647,14 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
                 return std::string(value == 1
                     ? "Estimator LSQ-4S - live within 1 s: rate from 4 s least squares over camera timestamps, phase from fitted line; watch estimator/lsq settle fields on the screen lock log"
                     : "Estimator CURRENT - live within 1 s: today's estimator stack");
+            }
+            if(id=="tear_fallback") {
+                const bool on = value != 0;
+                settings.set(display::setting::tear_fallback, on ? 1 : 0);
+                settings.flush();
+                receiver.screen->set_tear_fallback(on);
+                return std::string(on ? "Tear fallback on - live within 1 s: 2 bad seconds suspend racing into whole-picture timing for the hold (no trip in the first 10 s after link-up)"
+                                      : "Tear fallback off - live within 1 s: racing never suspends, however deep the severe tears; severe counting/logging continue");
             }
             if(id=="dvr_mode") {
                 const bool on = value != 0;
@@ -1015,6 +1026,11 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
             estimator_control.value=settings.get(display::setting::estimator_mode) == 1 ? 1 : 0;
             estimator_control.text=estimator_control.value ? "LSQ-4S" : "CURRENT";
             estimator_control.choices={{0,"CURRENT"},{1,"LSQ-4S"}};
+            auto& tear_fallback_control=model.backend.controls["tear_fallback"];
+            tear_fallback_control={}; tear_fallback_control.known=true; tear_fallback_control.enabled=true;
+            tear_fallback_control.value=settings.get(display::setting::tear_fallback) != 0 ? 1 : 0;
+            tear_fallback_control.text=tear_fallback_control.value ? "ON" : "OFF";
+            tear_fallback_control.choices={{0,"OFF"},{1,"ON"}};
             auto& dvr_mode_control=model.backend.controls["dvr_mode"];
             dvr_mode_control={}; dvr_mode_control.known=true; dvr_mode_control.enabled=true;
             dvr_mode_control.value=settings.get(dvr::setting::dvr_strip_tracks) ? 1 : 0;

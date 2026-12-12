@@ -136,6 +136,115 @@ inline bool degraded_bad_second(unsigned severe_torn, unsigned refused) {
     return severe_torn > 2 || refused > 1;
 }
 
+// 4. Tear Fallback (DISPLAY > ADVANCED, run 32) + settle inhibit.
+//    Degraded fallback suspends racing into whole-picture timing
+//    for the hold (5 s) after 2 consecutive bad seconds; flown
+//    2026-12-12, trips clustered at cold start while the margin
+//    p50 walked -4.8 -> -1.3 ms during settle (severe 14 ->
+//    1-4/window, duty ~6%, latency 28-30 -> 51-53 ms in the
+//    hold), so the fallback was firing on the settle transient
+//    it then made worse. Two changes, separable on the bench:
+//    (a) Tear Fallback ON/OFF, default ON = the trip behaviour
+//    above exactly. OFF never trips - TEAR stays front-buffer
+//    however deep the severe tears run - and switching OFF
+//    mid-hold restores racing at the next tick instead of
+//    serving the hold out. Severe/torn counting and logging
+//    continue either way, so an OFF pack's log still shows the
+//    seconds that would have tripped. (b) Settle inhibit: no
+//    trip in the first 10 s after link-up, even with Fallback
+//    ON. The anchor is the first judged second (enough 1:1
+//    pictures to judge, ~1 s after first pictures) following a
+//    gap of over 2.5 s with no judged second - cold start and
+//    same-unit relink both land there, where the old grace
+//    anchored at mode-set (settings load, long before the link)
+//    had already expired. Bad seconds do not accumulate during
+//    the inhibit (or the mode-change/restore grace): the count
+//    is held at 0, so stale settle tears cannot trip the first
+//    second after it lifts - 2 fresh bad seconds are needed.
+//    The state machine is pure (run thread only in the screen);
+//    the screen mirrors degraded() into the atomic the decoder
+//    thread reads.
+inline constexpr uint64_t kDegradedGraceUs = 10000000;         // mode change, restore
+inline constexpr uint64_t kDegradedSettleInhibitUs = 10000000; // from link-up
+inline constexpr uint64_t kJudgedGapUs = 2500000;             // link-up gap
+
+class DegradedFallback {
+  public:
+    enum class Action { None, Trip, Restore };
+
+    // A judged second arrived. Returns true when this is a
+    // link-up (first ever, or after a judged gap) and the settle
+    // inhibit (re)started.
+    bool note_judged(uint64_t now_us) {
+        const bool link_up = last_judged_us_ == 0 ||
+                             now_us < last_judged_us_ ||
+                             now_us - last_judged_us_ > kJudgedGapUs;
+        last_judged_us_ = now_us;
+        if (!link_up) return false;
+        inhibit_until_us_ = now_us + kDegradedSettleInhibitUs;
+        bad_s_ = 0;
+        return true;
+    }
+
+    // Beam-race mode changed (menu or test hook): degraded
+    // clears at once and the grace covers re-convergence. The
+    // bad-second count resets too - a stale count from the old
+    // mode must not trip the new one after the grace.
+    void mode_changed(uint64_t now_us) {
+        degraded_ = false;
+        bad_s_ = 0;
+        grace_until_us_ = now_us + kDegradedGraceUs;
+    }
+
+    // One judged second. bad_second is degraded_bad_second over
+    // this second's severe/refused counts; hold_s the degraded
+    // hold a trip would serve.
+    Action tick(uint64_t now_us, bool racing, bool bad_second,
+                bool fallback_on, int hold_s) {
+        if (racing && degraded_ && (!fallback_on || now_us >= until_us_)) {
+            degraded_ = false;
+            bad_s_ = 0;
+            grace_until_us_ = now_us + kDegradedGraceUs;
+            return Action::Restore;
+        }
+        if (!racing || degraded_) return Action::None;
+        if (!fallback_on || now_us < grace_until_us_ ||
+            now_us < inhibit_until_us_) {
+            bad_s_ = 0;  // no accumulation while trips are held off
+            return Action::None;
+        }
+        if (!bad_second) {
+            bad_s_ = 0;
+            return Action::None;
+        }
+        if (++bad_s_ < 2) return Action::None;
+        degraded_ = true;
+        bad_s_ = 0;
+        until_us_ = now_us + uint64_t(hold_s) * 1000000ULL;
+        return Action::Trip;
+    }
+
+    bool degraded() const { return degraded_; }
+    uint64_t until_us() const { return until_us_; }
+    unsigned bad_s() const { return bad_s_; }
+    bool inhibit_active(uint64_t now_us) const {
+        return now_us < inhibit_until_us_;
+    }
+    double inhibit_remaining_s(uint64_t now_us) const {
+        return inhibit_active(now_us)
+                   ? double(inhibit_until_us_ - now_us) / 1e6
+                   : 0.0;
+    }
+
+  private:
+    bool degraded_ = false;
+    unsigned bad_s_ = 0;  // consecutive bad seconds (trip at 2)
+    uint64_t until_us_ = 0;
+    uint64_t grace_until_us_ = 0;
+    uint64_t inhibit_until_us_ = 0;
+    uint64_t last_judged_us_ = 0;
+};
+
 // The span distribution: the last ~10 s of span samples (the same
 // window shape as the Slack Floor p01 samples). Implausible
 // samples (0, or a whole refresh and more - a stall, not a span)
