@@ -15,11 +15,24 @@
 #include <atomic>
 #include <cmath>
 #include <deque>
+#include <utility>
+#include <vector>
+
+#include "display/lsq_estimator.hpp"
 
 namespace display {
 
 class ClockLock {
   public:
+    // Estimator mode (DISPLAY > ADVANCED > Estimator, run 30):
+    // Current is today's stack (5 s fit over per-second medians,
+    // blended, drift term). Lsq4 is the comparator's approach:
+    // least squares over the last 4 s of per-picture camera
+    // timestamps (display/lsq_estimator.hpp), rate taken from the
+    // fit (clamped +-300 ppm), phase from the fitted line. The
+    // LSQ fit runs in shadow in both modes so the log compares
+    // settle/rate either way; it only actuates in Lsq4.
+    enum class Estimator { Current = 0, Lsq4 = 1 };
     struct Config {
         // Pictures ready this long before the deadline. The SteadyDigital's
         // arrivals spread about +-2 ms with a tail past 4 ms (decoder waits up
@@ -106,8 +119,9 @@ class ClockLock {
     ClockLock(const ClockLock& o)
         : c_(o.c_), trim_(o.trim_), base_(o.base_), have_(o.have_), estimated_(o.estimated_),
           last_t_(o.last_t_), last_slack_(o.last_slack_), phase_(o.phase_), integral_(o.integral_),
-          escape_dir_(o.escape_dir_), updates_(o.updates_), history_(o.history_), event_(o.event_), clamp_s_(o.clamp_s_), off_target_s_(o.off_target_s_), diverged_(o.diverged_), drift_ppm_(o.drift_ppm_), fit_clamp_hits_(o.fit_clamp_hits_), base_clamp_hits_(o.base_clamp_hits_), drift_cap_hits_(o.drift_cap_hits_) {
+          escape_dir_(o.escape_dir_), updates_(o.updates_), history_(o.history_), event_(o.event_), clamp_s_(o.clamp_s_), off_target_s_(o.off_target_s_), diverged_(o.diverged_), drift_ppm_(o.drift_ppm_), fit_clamp_hits_(o.fit_clamp_hits_), base_clamp_hits_(o.base_clamp_hits_), drift_cap_hits_(o.drift_cap_hits_), lsq_(o.lsq_), lsq_event_(o.lsq_event_) {
         beam_race_.store(o.beam_race_.load());
+        estimator_.store(o.estimator_.load());
     }
     ClockLock& operator=(const ClockLock& o) {
         if (this == &o) return *this;
@@ -127,6 +141,8 @@ class ClockLock {
         event_ = o.event_; clamp_s_ = o.clamp_s_; off_target_s_ = o.off_target_s_; diverged_ = o.diverged_;
         drift_ppm_ = o.drift_ppm_; fit_clamp_hits_ = o.fit_clamp_hits_;
         base_clamp_hits_ = o.base_clamp_hits_; drift_cap_hits_ = o.drift_cap_hits_;
+        lsq_ = o.lsq_; lsq_event_ = o.lsq_event_;
+        estimator_.store(o.estimator_.load());
         return *this;
     }
 
@@ -140,8 +156,13 @@ class ClockLock {
     // event (1 strip-0 queued, 2 strip-0 decode-end in TEAR front
     // mode, 0 whole-picture, -1 unknown): a change clears the fit
     // window - never mix populations in one fit.
+    // fitted_slack_us: the LSQ line's predicted slack for the
+    // newest picture (caller computes it against the deadline
+    // grid), -1 unknown. In Lsq4 mode with a valid fit it is the
+    // phase the drift term judges, instead of the median.
     double update(double t, double slack_us, double refresh_us,
-                  bool qualified = true, int event_racing = -1) {
+                  bool qualified = true, int event_racing = -1,
+                  double fitted_slack_us = -1) {
         if (have_ && (t - last_t_ > 3 || t <= last_t_)) reset();
         double dt = 1;
         if (have_) {
@@ -186,8 +207,31 @@ class ClockLock {
             ++diverged_;
         }
         if (!qualified) return trim_;
+        if (estimator_.load() == Estimator::Lsq4 && lsq_.fit().valid) {
+            // Rate straight from the 4 s regression, sanity-clamped
+            // like today's fit; no 5% blend and no 10 ppm/s base
+            // rate limit - the trim slew below still bounds how
+            // fast the panel clock itself moves, and the fit is
+            // over ~240 pictures, not 5 medians.
+            const double raw = lsq_.fit().rate_ppm;
+            if (raw > 300.0 || raw < -300.0) ++fit_clamp_hits_;
+            base_ = std::clamp(raw, -300.0, 300.0);
+            estimated_ = true;
+        } else if (estimator_.load() == Estimator::Lsq4) {
+            // Fit not valid yet (first ~1.5 s, or after a reset):
+            // hold trim, no drift on an unformed estimate. Settle
+            // state is in the log; this is the honest acquiring
+            // behaviour the A/B measures.
+            drift_ppm_ = 0;
+            return trim_;
+        }
         // phase(t) - integral(trim) falls at the camera's own rate (the trim
         // that would hold the slack): its slope is -base.
+        if (estimator_.load() == Estimator::Lsq4) {
+            // Phase from the fitted line when the caller supplied
+            // it; the median otherwise.
+            if (fitted_slack_us >= 0) slack_us = fitted_slack_us;
+        } else {
         history_.push_back({t, phase_ - integral_});
         while (!history_.empty() && t - history_.front().t > c_.window_s) history_.pop_front();
         if (history_.size() >= c_.min_samples) {
@@ -228,6 +272,7 @@ class ClockLock {
             base_ = std::clamp(base_, -300.0, 300.0);
             estimated_ = true;
         }
+        }  // Current estimator fit
         // Toward the target without crossing the deadline: the error is taken
         // inside [0, refresh), never round it. As fast as can still be undone
         // in time at the trim's slew (stopping distance v^2 / 2a), slower near
@@ -322,6 +367,8 @@ class ClockLock {
         clamp_s_ = off_target_s_ = 0;
         history_.clear();
         updates_ = 0;
+        lsq_.reset();
+        lsq_event_ = -1;
     }
     // The camera's rate known already (an air unit seen before): the trim
     // goes there at the slew, not in a step, and the phase with it. Later
@@ -336,6 +383,29 @@ class ClockLock {
     // worth keeping after a couple of minutes.
     unsigned updates() const { return updates_; }
     unsigned diverged() const { return diverged_; }  // watchdog resets so far
+    // Estimator mode, live from the menu thread. Switching to
+    // Lsq4 does not reset the shadow fit (it has been running);
+    // switching back resumes the current stack where it was.
+    void set_estimator(Estimator m) { estimator_.store(m); }
+    Estimator estimator() const { return estimator_.load(); }
+    // Per-picture samples for the LSQ fit (shadow in Current
+    // mode): (capture stamp air clock us, ready ground clock us).
+    // Unqualified seconds and ready-event changes never enter the
+    // fit - same population rules as the median fit.
+    void feed_pictures(const std::vector<std::pair<uint64_t, uint64_t>>& pairs,
+                       bool qualified, int event_racing) {
+        if (event_racing >= 0 && lsq_event_ != event_racing) {
+            if (lsq_event_ >= 0) lsq_.reset();
+            lsq_event_ = event_racing;
+        }
+        if (!qualified) return;
+        for (const auto& pr : pairs)
+            if (pr.first) lsq_.add(int64_t(pr.first), pr.second);
+    }
+    const LsqEstimator::Fit& lsq_fit() const { return lsq_.fit(); }
+    double lsq_predicted_ready_us(int64_t cap_us) const {
+        return lsq_.predicted_ready_us(cap_us);
+    }
     // Trim decomposition for the log (see the fit clamp comment):
     // trim = base (crystal, +-300 clamp) + drift (phase term).
     double drift_ppm() const { return drift_ppm_; }
@@ -366,6 +436,9 @@ class ClockLock {
     unsigned fit_clamp_hits_ = 0, base_clamp_hits_ = 0, drift_cap_hits_ = 0;
     unsigned updates_ = 0;
     std::deque<Sample> history_;
+    std::atomic<Estimator> estimator_{Estimator::Current};
+    LsqEstimator lsq_;
+    int lsq_event_ = -1;
 };
 
 }  // namespace display

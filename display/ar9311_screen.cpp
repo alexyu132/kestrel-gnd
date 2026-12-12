@@ -379,6 +379,18 @@ class Ar9311Screen final : public PlaneScreen {
     // Span Target is ignored in TEAR front mode; gated keeps it
     // and ignores this.
     std::atomic<int> phase_target_ms_{0};
+    // Estimator (DISPLAY > ADVANCED, run 30): 0 CURRENT (today's
+    // stack, default), 1 LSQ-4S (display/lsq_estimator.hpp).
+    // Menu thread writes, run thread reads in the tick.
+    std::atomic<int> estimator_mode_{0};
+    bool lsq_settled_logged_ = false;  // run thread: settle line once per fit
+    // Per-strip stage timing (run 30, logging only): sums over
+    // whole pictures of enc (capture->encoder out), rf (out->
+    // here), dec (here->decoded) per strip index, from
+    // SliceTimes. Decoder thread writes under mutex_ in
+    // queue_frame; run thread logs/resets in the tick.
+    struct StripTiming { double enc=0, rf=0, dec=0; unsigned n=0; };
+    StripTiming strip_timing_[4];
     display::SpanDistribution span_dist_;
     std::mutex span_dist_mu_;
     double span_target_applied_ = -1;  // run thread: last effective target logged
@@ -652,6 +664,9 @@ class Ar9311Screen final : public PlaneScreen {
         // Likewise the Fast Settle preset: a fresh lock reverts to the
         // Standard gain/slew, so re-apply the remembered one.
         clock_lock_.set_fast_settle(fast_settle_.load());
+        clock_lock_.set_estimator(estimator_mode_.load() == 1
+            ? display::ClockLock::Estimator::Lsq4
+            : display::ClockLock::Estimator::Current);
         // Likewise the HUD slack target: a fresh lock reverts to the 7 ms
         // default, so re-apply the remembered one (whole-picture only --
         // while racing the lock runs at beam_slack_us).
@@ -757,6 +772,39 @@ class Ar9311Screen final : public PlaneScreen {
         if (std::fabs(interval / refresh_us_ - 1) > 0.03) { degrade_torn_ = degrade_torn_all_ = degrade_refused_ = 0; set_in_order(false); cam_lock_bad_second(); return; }
         cam_bad_s_ = 0;
         const double P = refresh_us_, V = double(vblank_us);
+        // Estimator sample qualification, judged once for both
+        // estimators (the panel-lock branch below reuses it):
+        // no transition seconds, no replaced-heavy seconds, tag
+        // the ready event so populations never mix in a fit.
+        const unsigned replaced_now_q = lock_replaced_.load();
+        const unsigned replaced_delta_q = replaced_now_q >= lock_replaced_prev_
+            ? replaced_now_q - lock_replaced_prev_ : replaced_now_q;
+        const bool transition_q = beam_degraded_.load() != lock_prev_degraded_ ||
+                                  racing_live() != lock_prev_racing_;
+        const bool qualified_q = !transition_q &&
+            replaced_delta_q * 2 < ready.size() + replaced_delta_q;
+        const int event_tag_q = !racing_live() ? 0 : beam_tear_.load() ? 2 : 1;
+        // Advance the qualification baselines every judged second,
+        // whichever loop owns the phase: the LSQ shadow fit must
+        // keep feeding while Camera Lock holds (its settle log is
+        // the comparison), not starve on a stale replaced delta.
+        lock_replaced_prev_ = replaced_now_q;
+        lock_prev_degraded_ = beam_degraded_.load();
+        lock_prev_racing_ = racing_live();
+        // LSQ-4S fit (shadow in CURRENT mode): this second's
+        // per-picture camera timestamps. Pairs and ready are
+        // pushed together in queue_frame.
+        if (pairs.size() == ready.size())
+            clock_lock_.feed_pictures(pairs, qualified_q, event_tag_q);
+        if (clock_lock_.lsq_fit().settled && !lsq_settled_logged_) {
+            lsq_settled_logged_ = true;
+            printf("screen lock: lsq-4s settled in %.1f s (n %u, span %.1f s, rms %.0f us, rate %+.1f ppm, rejected %u)\n",
+                   clock_lock_.lsq_fit().settle_s, clock_lock_.lsq_fit().n,
+                   clock_lock_.lsq_fit().span_s, clock_lock_.lsq_fit().rms_us,
+                   clock_lock_.lsq_fit().rate_ppm, clock_lock_.lsq_fit().rejected);
+        } else if (!clock_lock_.lsq_fit().settled) {
+            lsq_settled_logged_ = false;
+        }
         // Measurement only: ready-interval pacing for this judged
         // second, and the degraded duty tally. A ready-event change
         // (racing/degraded toggle) is a discontinuity, so strip-0 and
@@ -1000,9 +1048,21 @@ class Ar9311Screen final : public PlaneScreen {
                                      by_slack.end());
                     pts_median = int64_t(by_slack[by_slack.size() / 2].second);
                 }
+                // LSQ-4S: anchor from the fitted line (newest
+                // capture stamp, its predicted slack) instead of
+                // one second's median pair - phase from the fit.
+                double anchor_slack = median;
+                if (estimator_mode_.load() == 1 && clock_lock_.lsq_fit().valid &&
+                    clock_lock_.lsq_fit().last_cap_us > 0) {
+                    pts_median = clock_lock_.lsq_fit().last_cap_us;
+                    const double pred = clock_lock_.lsq_predicted_ready_us(pts_median);
+                    if (pred > 0)
+                        anchor_slack = display::commit_slack_us(
+                            uint64_t(pred), V, P, lead_us);
+                }
                 if (pts_median > 0) {
                     const bool reanchor = cam_sender_.engaged();
-                    cam_sender_.engage(now, pts_median, median, cam_target, P);
+                    cam_sender_.engage(now, pts_median, anchor_slack, cam_target, P);
                     cam_target_us_ = cam_target;
                     cam_lead_us_ = lead_us;
                     cam_event_racing_ = cam_event;
@@ -1119,25 +1179,22 @@ class Ar9311Screen final : public PlaneScreen {
             // replaced-heavy seconds (median describes pictures
             // never shown), tag the ready event so strip-0 and
             // whole-picture samples never mix in one fit.
-            const unsigned replaced_now = lock_replaced_.load();
-            const unsigned replaced_delta = replaced_now >= lock_replaced_prev_
-                ? replaced_now - lock_replaced_prev_ : replaced_now;
-            lock_replaced_prev_ = replaced_now;
-            const bool degraded_now = beam_degraded_.load();
-            const bool racing_now = racing_live();
-            const bool transition = degraded_now != lock_prev_degraded_ ||
-                                    racing_now != lock_prev_racing_;
-            lock_prev_degraded_ = degraded_now;
-            lock_prev_racing_ = racing_now;
-            const bool qualified = !transition &&
-                replaced_delta * 2 < ready.size() + replaced_delta;
+            lock_replaced_prev_ = replaced_now_q;
+            lock_prev_degraded_ = beam_degraded_.load();
+            lock_prev_racing_ = racing_live();
             const unsigned diverged_before = clock_lock_.diverged();
-            // Ready-event tag: 2 = strip-0 decode end (TEAR front),
-            // 1 = strip-0 queued (gated), 0 = whole picture. A
-            // gated<->tear switch clears the fit window.
-            const int event_tag = !racing_now ? 0 : beam_tear_.load() ? 2 : 1;
+            // LSQ-4S phase: fitted slack of the newest picture.
+            double fitted_slack = -1;
+            if (clock_lock_.lsq_fit().valid &&
+                clock_lock_.lsq_fit().last_cap_us > 0) {
+                const double pred = clock_lock_.lsq_predicted_ready_us(
+                    clock_lock_.lsq_fit().last_cap_us);
+                if (pred > 0)
+                    fitted_slack = display::commit_slack_us(
+                        uint64_t(pred), V, P, lead_us);
+            }
             ppm = clock_lock_.update(double(now) / 1e6, median, P,
-                                     qualified, event_tag);
+                                     qualified_q, event_tag_q, fitted_slack);
             if (clock_lock_.diverged() != diverged_before)
                 printf("screen lock: ESTIMATOR DIVERGED - watchdog reset to trim %+.1f ppm "
                        "(median slack %.0f us, target %.0f us); rate re-forms from qualified seconds\n",
@@ -1235,7 +1292,7 @@ class Ar9311Screen final : public PlaneScreen {
                 r0_queue_sum_us_ = r0_queue_max_us_ = 0;
                 r0_queue_n_ = 0;
             }
-            printf("screen lock: slack min %.0f p01 %.0f p05 %.0f p50 %.0f p95 %.0f us (target %.0f), trim %+.1f ppm, camera %+.1f ppm%s, refresh %.2f us, off-median %u, late flips %u, replaced whole %u early-next %u early-whole %u, in order %us (held dropped %u), beam %s shown %llu adopted %llu late %llu refused %llu, latency %.0f ms, genlock %s, n3 %s, camlock %s, pacing n %u int p50 %.0f p95 %.0f sd %.0f us late %u burst %u gaps %u, span %.1f ms, degraded duty %.1f%% (%llu/%llu s, %u trips), presented 1x %u 2x %u 3x+ %u burst %u, pic margin p50 %.0f min %.0f us n %u, r0->commit %.0f commit->flip %.0f us, torn-all %u severe %u, span p95 %.1f ms span-target %s phase-target %+d ms%s, drift %+.0f ppm clamp fit/base/cap %u/%u/%u, r0 queue mean %.0f max %.0f us\n",
+            printf("screen lock: slack min %.0f p01 %.0f p05 %.0f p50 %.0f p95 %.0f us (target %.0f), trim %+.1f ppm, camera %+.1f ppm%s, refresh %.2f us, off-median %u, late flips %u, replaced whole %u early-next %u early-whole %u, in order %us (held dropped %u), beam %s shown %llu adopted %llu late %llu refused %llu, latency %.0f ms, genlock %s, n3 %s, camlock %s, pacing n %u int p50 %.0f p95 %.0f sd %.0f us late %u burst %u gaps %u, span %.1f ms, degraded duty %.1f%% (%llu/%llu s, %u trips), presented 1x %u 2x %u 3x+ %u burst %u, pic margin p50 %.0f min %.0f us n %u, r0->commit %.0f commit->flip %.0f us, torn-all %u severe %u, span p95 %.1f ms span-target %s phase-target %+d ms%s, drift %+.0f ppm clamp fit/base/cap %u/%u/%u, r0 queue mean %.0f max %.0f us, estimator %s lsq n %u span %.1f s rms %.0f us rate %+.1f ppm %s settle %.1f s rejected %u\n",
                    lock_slacks_.front(), at(0.01), at(0.05), at(0.5), at(0.95), shown_target_us, ppm,
                    clock_lock_.base_ppm(), clock_lock_.estimated() ? "" : " (not yet)", P, lock_late_,
                    lock_missed_vblanks_, lock_replaced_.exchange(0),
@@ -1266,7 +1323,38 @@ class Ar9311Screen final : public PlaneScreen {
                                            : " ignored-gated",
                    clock_lock_.drift_ppm(), clock_lock_.fit_clamp_hits(),
                    clock_lock_.base_clamp_hits(), clock_lock_.drift_cap_hits(),
-                   r0_queue_mean, r0_queue_max);
+                   r0_queue_mean, r0_queue_max,
+                   estimator_mode_.load() == 1 ? "lsq-4s" : "current",
+                   clock_lock_.lsq_fit().n, clock_lock_.lsq_fit().span_s,
+                   clock_lock_.lsq_fit().rms_us, clock_lock_.lsq_fit().rate_ppm,
+                   clock_lock_.lsq_fit().settled ? "settled"
+                       : clock_lock_.lsq_fit().valid ? "acquiring" : "forming",
+                   clock_lock_.lsq_fit().settle_s,
+                   clock_lock_.lsq_fit().rejected);
+            {
+                // Per-strip stage means this window (run 30):
+                // enc/rf/dec ms per strip, the profile the glass
+                // gap hunt reads against the air strip encode log.
+                char strip_line[256];
+                int at = std::snprintf(strip_line, sizeof(strip_line),
+                                       "strip timing enc/rf/dec ms mean:");
+                bool any = false;
+                {
+                    std::lock_guard<std::mutex> lock(mutex_);
+                    for (int i = 0; i < 4; ++i) {
+                        auto& t = strip_timing_[i];
+                        if (!t.n) continue;
+                        any = true;
+                        at += std::snprintf(strip_line + at,
+                            sizeof(strip_line) - size_t(at),
+                            " s%d %.2f/%.2f/%.2f (n %u)", i,
+                            t.enc / t.n / 1000.0, t.rf / t.n / 1000.0,
+                            t.dec / t.n / 1000.0, t.n);
+                        t = StripTiming{};
+                    }
+                }
+                if (any) printf("%s\n", strip_line);
+            }
             torn_all_win_ = severe_win_ = 0;
             pic_margin_us_.clear();
             pic_r0_commit_us_.clear();
@@ -1728,6 +1816,24 @@ class Ar9311Screen final : public PlaneScreen {
                       span_dist_.add(sample); }
                 }
             }
+            // Per-strip stage timing from the whole picture's
+            // slice stamps (early units have incomplete slices).
+            if (!early && frame->slices) {
+                const auto& st = *frame->slices;
+                const int n = std::min(st.n.load(), 4);
+                for (int i = 0; i < n; ++i) {
+                    const auto& sl = st.s[i];
+                    const uint64_t done = sl.done_us.load();
+                    if (!sl.cap_us || !sl.out_us || !sl.here_us || !done) continue;
+                    if (sl.out_us < sl.cap_us || sl.here_us < sl.out_us ||
+                        done < sl.here_us) continue;
+                    auto& t = strip_timing_[i];
+                    t.enc += double(sl.out_us - sl.cap_us);
+                    t.rf += double(sl.here_us - sl.out_us);
+                    t.dec += double(done - sl.here_us);
+                    ++t.n;
+                }
+            }
             const uint64_t frame_dec_end = frame->dec_end_ts;  // before the move
             latest_ = std::move(frame);
             latest_taken_ = false;
@@ -1874,6 +1980,21 @@ class Ar9311Screen final : public PlaneScreen {
                : ms == display::kPhaseTargetLegacyOnMs
                    ? "TEAR front beam target +3 ms, strip 0 earlier - the old Front Phase ON, live within 1 s"
                    : "TEAR front beam target shifted by the dial (clamped 0.5..14 ms), strip 0 earlier if positive, later if negative, live within 1 s");
+    }
+    // Estimator: live within a second (the tick reads the mode;
+    // the LSQ shadow fit has been running either way, so
+    // switching to LSQ-4S actuates on a formed fit, not a cold
+    // one - settle state is on the screen-lock line).
+    void set_estimator_mode(int mode) override {
+        mode = mode == 1 ? 1 : 0;
+        if (mode == estimator_mode_.exchange(mode)) return;
+        clock_lock_.set_estimator(mode == 1
+            ? display::ClockLock::Estimator::Lsq4
+            : display::ClockLock::Estimator::Current);
+        printf("display: estimator %s (%s)\n",
+               mode == 1 ? "lsq-4s" : "current",
+               mode == 1 ? "least squares over last 4 s of camera timestamps, rate from fit, phase from fitted line, live within 1 s"
+                         : "today's estimator stack, live within 1 s");
     }
     void set_race_slack_raise_us(int us) override {
         const double raise = us == 4000 ? 4000.0 : 0.0;

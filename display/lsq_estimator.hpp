@@ -1,0 +1,202 @@
+#pragma once
+// LSQ-4S estimator (run 30): least-squares regression over the last
+// 4 s of per-picture camera timestamps, the comparator build's
+// approach, as a selectable alternative to the current estimator
+// (display/clock_lock.hpp: 5 s fit over per-second median slack,
+// 5% blend, 10 ppm/s base rate limit, drift term on top).
+//
+// Each sample pairs a picture's capture stamp on the air clock
+// (cap_us) with when its ready event landed here (ready_us, ground
+// clock; strip-0 decode end in TEAR front mode, the same event the
+// slack median judges). The fit is ready = a + b * cap over the
+// trailing 4 s window: b - 1 is the camera's rate offset against
+// this clock in ppm (a faster camera spaces its ready events
+// closer than its capture stamps space, b < 1, negative ppm - the
+// same sign as ClockLock's base), and the fitted line predicts a
+// ready time for any capture stamp, so phase comes from the fit
+// (denoised) instead of one second's median.
+//
+// Sample qualification: capture stamps must advance by a plausible
+// frame interval and ready times likewise; duplicates, steps and
+// out-of-order stamps are rejected and counted, never fitted. One
+// refit pass drops residuals beyond 3x rms + 0.5 ms (a resend
+// burst's late pictures) so a handful of late arrivals cannot tilt
+// the slope. The caller clamps the rate to +-300 ppm (a crystal
+// offset, not thousands) and counts clamp hits, as today.
+//
+// Settle state: settled once the window spans >= 3.5 s with
+// >= 180 samples and residual rms <= 2.5 ms; settle_s is the time
+// from the first sample after a reset to that moment, so a bench
+// log can compare settle time against the current estimator
+// directly. Pure logic, tested without a display
+// (tools/test/lsq_estimator_test.cpp).
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <deque>
+
+namespace display {
+
+class LsqEstimator {
+  public:
+    struct Fit {
+        bool valid = false;     // enough samples to act on
+        bool settled = false;   // full window, tight residuals
+        double rate_ppm = 0;    // (slope - 1) * 1e6, unclamped
+        double rms_us = 0;      // residual rms of the fit
+        double span_s = 0;      // window span, seconds
+        double settle_s = -1;   // first sample -> settled, -1 not yet
+        unsigned n = 0;         // samples in the fit
+        unsigned rejected = 0;  // qualification + residual rejects, total
+        int64_t last_cap_us = 0;
+    };
+
+    static constexpr double kWindowUs = 4000000;   // last 4 s
+    static constexpr unsigned kMinSamples = 60;    // ~1 s at 60 fps
+    static constexpr double kMinSpanUs = 1500000;  // act from 1.5 s
+    static constexpr double kSettleSpanUs = 3500000;
+    static constexpr unsigned kSettleSamples = 180;
+    static constexpr double kSettleRmsUs = 2500;
+
+    void reset() {
+        samples_.clear();
+        have_last_ = false;
+        first_ready_us_ = 0;
+        settle_s_ = -1;
+        fit_ = Fit{};
+        fit_.rejected = rejected_total_;
+    }
+
+    // One picture. Returns false when the sample is rejected.
+    bool add(int64_t cap_us, uint64_t ready_us) {
+        if (cap_us <= 0 || ready_us == 0) return reject();
+        if (have_last_) {
+            const int64_t dcap = cap_us - last_cap_us_;
+            const int64_t dready = int64_t(ready_us) - int64_t(last_ready_us_);
+            // A frame interval, generously: 60 fps is 16667 us,
+            // 90 fps 11111, a dropped picture doubles it. Anything
+            // outside is a step, a duplicate or another clock.
+            if (dcap < 6000 || dcap > 40000) return reject();
+            if (dready < 4000 || dready > 45000) return reject();
+        }
+        if (samples_.empty()) first_ready_us_ = ready_us;
+        samples_.push_back({cap_us, ready_us});
+        last_cap_us_ = cap_us;
+        last_ready_us_ = ready_us;
+        have_last_ = true;
+        while (!samples_.empty() &&
+               double(ready_us - samples_.front().ready_us) > kWindowUs)
+            samples_.pop_front();
+        refit();
+        return true;
+    }
+
+    const Fit& fit() const { return fit_; }
+
+    // Fitted ready time (ground clock us) for a capture stamp.
+    // Only meaningful when fit().valid.
+    double predicted_ready_us(int64_t cap_us) const {
+        return intercept_ + slope_ * double(cap_us - cap0_);
+    }
+
+  private:
+    struct Sample { int64_t cap_us; uint64_t ready_us; };
+    bool reject() {
+        ++rejected_total_;
+        fit_.rejected = rejected_total_;
+        return false;
+    }
+    // Least squares ready = intercept + slope * (cap - cap0) over
+    // the kept samples; returns residual rms, or -1 if degenerate.
+    double fit_over(const std::deque<Sample>& s, double& slope,
+                    double& intercept, int64_t& cap0) const {
+        if (s.size() < 2) return -1;
+        cap0 = s.front().cap_us;
+        double mx = 0, my = 0;
+        for (const auto& x : s) {
+            mx += double(x.cap_us - cap0);
+            my += double(x.ready_us);
+        }
+        const double n = double(s.size());
+        mx /= n; my /= n;
+        double num = 0, den = 0;
+        for (const auto& x : s) {
+            const double dx = double(x.cap_us - cap0) - mx;
+            num += dx * (double(x.ready_us) - my);
+            den += dx * dx;
+        }
+        if (den <= 0) return -1;
+        slope = num / den;
+        intercept = my - slope * mx;
+        double ss = 0;
+        for (const auto& x : s) {
+            const double r = double(x.ready_us) -
+                             (intercept + slope * double(x.cap_us - cap0));
+            ss += r * r;
+        }
+        return std::sqrt(ss / n);
+    }
+    void refit() {
+        Fit f;
+        f.rejected = rejected_total_;
+        f.n = unsigned(samples_.size());
+        if (!samples_.empty()) {
+            f.last_cap_us = samples_.back().cap_us;
+            f.span_s = double(samples_.back().ready_us -
+                              samples_.front().ready_us) / 1e6;
+        }
+        double slope = 1, intercept = 0;
+        int64_t cap0 = 0;
+        double rms = fit_over(samples_, slope, intercept, cap0);
+        if (rms >= 0 && samples_.size() >= kMinSamples) {
+            // One residual-rejection refit: late arrivals from a
+            // resend burst sit ms off the line and tilt the slope.
+            std::deque<Sample> kept;
+            const double gate = 3 * rms + 500;
+            for (const auto& x : samples_) {
+                const double r = double(x.ready_us) -
+                                 (intercept + slope * double(x.cap_us - cap0));
+                if (std::fabs(r) <= gate) kept.push_back(x);
+            }
+            if (kept.size() >= kMinSamples && kept.size() < samples_.size()) {
+                double s2, i2;
+                int64_t c2;
+                const double rms2 = fit_over(kept, s2, i2, c2);
+                if (rms2 >= 0) {
+                    slope = s2; intercept = i2; cap0 = c2; rms = rms2;
+                    f.rejected += unsigned(samples_.size() - kept.size());
+                    f.n = unsigned(kept.size());
+                }
+            }
+        }
+        if (rms >= 0) {
+            slope_ = slope;
+            intercept_ = intercept;
+            cap0_ = cap0;
+            f.rate_ppm = (slope - 1) * 1e6;
+            f.rms_us = rms;
+            f.valid = f.n >= kMinSamples &&
+                      f.span_s * 1e6 >= kMinSpanUs;
+            f.settled = f.valid && f.span_s * 1e6 >= kSettleSpanUs &&
+                        f.n >= kSettleSamples && rms <= kSettleRmsUs;
+            if (f.settled && settle_s_ < 0 && first_ready_us_)
+                settle_s_ = double(samples_.back().ready_us -
+                                   first_ready_us_) / 1e6;
+        }
+        f.settle_s = settle_s_;
+        fit_ = f;
+    }
+
+    std::deque<Sample> samples_;
+    bool have_last_ = false;
+    int64_t last_cap_us_ = 0;
+    uint64_t last_ready_us_ = 0;
+    uint64_t first_ready_us_ = 0;
+    double settle_s_ = -1;
+    double slope_ = 1, intercept_ = 0;
+    int64_t cap0_ = 0;
+    unsigned rejected_total_ = 0;
+    Fit fit_;
+};
+
+}  // namespace display

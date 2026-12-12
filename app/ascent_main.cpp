@@ -330,6 +330,9 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
             }
             receiver.screen->set_phase_target_ms(phase_ms);
         }
+        // Estimator (saved setting, default CURRENT = today):
+        // LSQ-4S actuates on the shadow fit that runs either way.
+        receiver.screen->set_estimator_mode(settings.get(display::setting::estimator_mode));
         auto preview_sink=std::make_shared<PreviewSink>(thumbnails,receiver.screen);
         auto source_decoder=std::make_shared<hal::SourceDecoder>([&] {
             return platform::make_software_decoder(o.platform,codec,preview_sink,&stop);
@@ -632,6 +635,15 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
                                          " ms - live within 1 s: TEAR front beam target shifted by the dial (clamped 0.5..14 ms), strip 0 " +
                                          (value > 0 ? "earlier, margin up, latency up" : "later, margin down, latency down") +
                                          "; watch pic margin p50/min, severe, degraded duty - aim margin p50 +3..+5 ms");
+            }
+            if(id=="estimator") {
+                if(value != 0 && value != 1) throw std::runtime_error("Estimator is CURRENT or LSQ-4S");
+                settings.set(display::setting::estimator_mode, value);
+                settings.flush();
+                receiver.screen->set_estimator_mode(value);
+                return std::string(value == 1
+                    ? "Estimator LSQ-4S - live within 1 s: rate from 4 s least squares over camera timestamps, phase from fitted line; watch estimator/lsq settle fields on the screen lock log"
+                    : "Estimator CURRENT - live within 1 s: today's estimator stack");
             }
             if(id=="dvr_mode") {
                 const bool on = value != 0;
@@ -998,6 +1010,11 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
             for(int ms=display::kPhaseTargetMinMs; ms<=display::kPhaseTargetMaxMs; ++ms)
                 phase_target_control.choices.push_back(
                     {ms, (ms > 0 ? "+" : "") + std::to_string(ms) + " ms"});
+            auto& estimator_control=model.backend.controls["estimator"];
+            estimator_control={}; estimator_control.known=true; estimator_control.enabled=true;
+            estimator_control.value=settings.get(display::setting::estimator_mode) == 1 ? 1 : 0;
+            estimator_control.text=estimator_control.value ? "LSQ-4S" : "CURRENT";
+            estimator_control.choices={{0,"CURRENT"},{1,"LSQ-4S"}};
             auto& dvr_mode_control=model.backend.controls["dvr_mode"];
             dvr_mode_control={}; dvr_mode_control.known=true; dvr_mode_control.enabled=true;
             dvr_mode_control.value=settings.get(dvr::setting::dvr_strip_tracks) ? 1 : 0;
