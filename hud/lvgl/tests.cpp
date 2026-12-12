@@ -488,6 +488,20 @@ int main(int argc, char** argv) {
             check(m.focus_row("screen_mode",now) && m.side==0 && m.rows(now)[m.selected].id=="screen_mode",
                   "Focus finds the Screen Mode row wherever it is");
             check(!m.focus_row("no such row",now),"Focus on a missing row fails");
+            // DISPLAY order: Phase Target directly under Beam Racing, Estimator
+            // under it - at the end of the list both fell below the fold.
+            check(m.focus_row("beam_race",now),"Beam Racing row present");
+            {
+                const auto display=m.rows(now);
+                const int at=m.selected;
+                check(at+2<(int)display.size() && display[at].id=="beam_race" &&
+                      display[at+1].id=="phase_target" && display[at+2].id=="estimator",
+                      "Phase Target follows Beam Racing, Estimator follows Phase Target");
+            }
+            check(m.focus_row("phase_target",now) && m.rows(now)[m.selected].id=="phase_target",
+                  "Focus finds the Phase Target row");
+            check(m.focus_row("estimator",now) && m.rows(now)[m.selected].id=="estimator",
+                  "Focus finds the Estimator row");
         }
         {
             // DISPLAY > Brightness: the monitor's (read-only) unless the platform
